@@ -631,6 +631,8 @@ export class IrLowering {
     if (kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "typeof") {
       const result: number = this.emit("typeTag",typeId,[],-1,-1,"",id); const operand: number = bindingChild(n,EdgeRole.Operand); this.result.functions[this.currentFunction].blocks[this.block].instructions[this.result.functions[this.currentFunction].blocks[this.block].instructions.length-1].signature = this.typeId(this.checked.files[this.module].types[operand],operand); return result;
     }
+    // #240: yield* g entrega uno a uno los valores de g (otro generador o un array).
+    if (kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "yield*") { this.yieldAll(bindingChild(n,EdgeRole.Operand),id); return -1; }
     // #240: yield v en un function*: entrega v (convertido al T de Generator<T>) y se suspende.
     if (kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "yield") {
       const returns: number = this.result.functions[this.currentFunction].returns; const element: number = this.result.typeDefinitions[returns].arguments[0];
@@ -1286,6 +1288,17 @@ export class IrLowering {
     this.terminate("jump",-1,[fallback],id); this.breakTargets.push(end); this.breakDepths.push(this.cleanupScopes.length);
     for (let c: number = 0; c < clauses.length; c = c+1) { this.block = blocks[c]; for (const e of this.node(clauses[c]).edges) if (e.role == EdgeRole.Body) this.statement(e.node); if (this.open()) this.terminate("jump",-1,[c+1 < blocks.length ? blocks[c+1] : end],clauses[c]); }
     this.breakTargets.pop(); this.breakDepths.pop(); this.block = end;
+  }
+  yieldAll(source: number, id: number): void {
+    const container: number = this.materialize(source); const containerType: number = this.result.functions[this.currentFunction].places[container].typeId;
+    const sourceType: string = memoryValue(this.resolved(this.checked.files[this.module].types[source]));
+    const elementType: number = this.typeId(genericBase(sourceType) == "Generator" ? genericArguments(sourceType)[0] : semanticElement(sourceType),id);
+    const returns: number = this.result.functions[this.currentFunction].returns; const yielded: number = this.result.typeDefinitions[returns].arguments[0];
+    const cursor: number = this.emit("iterator",this.typeId("iterator<"+this.result.types[containerType]+","+this.result.types[elementType]+">",id),[],container,-1,"values",id);
+    const test: number = this.newBlock(id); const body: number = this.newBlock(id); const end: number = this.newBlock(id); this.terminate("jump",-1,[test],id); this.block = test;
+    const condition: number = this.emit("iterHasNext",this.typeId("boolean",id),[cursor],-1,-1,"",id); this.terminate("branch",condition,[body,end],id);
+    this.block = body; const value: number = this.emit("iterNext",elementType,[cursor],-1,-1,"read",id);
+    this.emit("yield",this.typeId("void",id),[this.convert(value,yielded,id)],-1,-1,"",id); this.terminate("jump",-1,[test],id); this.block = end;
   }
   iteration(id: number): void {
     const n = this.node(id); const binding: number = bindingChild(n,EdgeRole.Binding); const source: number = bindingChild(n,n.kind == NodeKind.ForOfStatement ? EdgeRole.Iterable : EdgeRole.Target);
