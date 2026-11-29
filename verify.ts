@@ -102,7 +102,7 @@ export class IrVerifier {
     } else if (i.op == "yield") {
       // #240: solo en un function*, con un valor del T de su Generator<T>.
       const returns = this.project.typeDefinitions[f.returns];
-      if (!f.generator || returns.kind != "Generator" || returns.arguments.length != 1 || i.operands.length != 1 || i.operands[0] < 0 || i.operands[0] >= f.values.length || f.values[i.operands[0]] != returns.arguments[0]) this.error(i.source,"yield inválido");
+      if (!f.generator || !["Generator","AsyncGenerator"].includes(returns.kind) || returns.arguments.length != 1 || i.operands.length != 1 || i.operands[0] < 0 || i.operands[0] >= f.values.length || f.values[i.operands[0]] != returns.arguments[0]) this.error(i.source,"yield inválido");
     } else if (i.op == "resume") {
       if (!f.asynchronous || (i.continuation) < 0 || i.continuation >= f.blocks.length || f.blocks[i.continuation].terminator != "suspend" || i.operands.length != 0) this.error(i.source,"Reanudación inválida");
       else { const task: number = f.blocks[i.continuation].value; if (!this.value(f,task) || this.project.typeDefinitions[f.values[task]].kind != "Promise" || this.project.typeDefinitions[f.values[task]].arguments[0] != i.typeId || hasResult != (resultType != "void")) this.error(i.source,"Tipo de reanudación incompatible"); }

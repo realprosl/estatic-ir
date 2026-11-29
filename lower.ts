@@ -139,7 +139,7 @@ export class IrLowering {
         for (let at: number = 0; at < tokens.length && at < arguments.length; at = at+1) value = replaceType(value,tokens[at],arguments[at]);
         const fieldType: number = this.typeId(value,id); this.result.typeDefinitions[index].fields.push(fieldType); this.result.typeDefinitions[index].names.push(member.name);
       }
-    } else if (["Optional","Result","Map","Set","Promise","Generator","pack","variant","iterator","weak","WeakMap","WeakSet"].includes(genericBase(text))) { kind = genericBase(text); arguments = genericArguments(text); }
+    } else if (["Optional","Result","Map","Set","Promise","Generator","AsyncGenerator","pack","variant","iterator","weak","WeakMap","WeakSet"].includes(genericBase(text))) { kind = genericBase(text); arguments = genericArguments(text); }
     else if (text.startsWith("@")) kind = "parameter";
     else {
       for (const symbol of this.binding.symbols) if (symbol.kind == "builtin-type" && symbol.name == text) kind = "runtime";
@@ -1332,8 +1332,25 @@ export class IrLowering {
     this.block = body; const value: number = this.emit("iterNext",elementType,[cursor],-1,-1,"read",id);
     this.emit("yield",this.typeId("void",id),[this.convert(value,yielded,id)],-1,-1,"",id); this.terminate("jump",-1,[test],id); this.block = end;
   }
+  // #240: for await (const x of g) con g un AsyncGenerator<T>: espera g.next() hasta que venga vacío.
+  asyncIteration(id: number): void {
+    const n = this.node(id); const binding: number = bindingChild(n,EdgeRole.Binding); const source: number = bindingChild(n,EdgeRole.Iterable);
+    const container: number = this.materialize(source); const containerType: number = this.result.functions[this.currentFunction].places[container].typeId;
+    const bindingType: number = this.typeId(this.checked.files[this.module].types[binding],binding); const optional: number = this.typeId("Optional<"+this.result.types[bindingType]+">",id);
+    const target: number = this.local(this.binding.files[this.module].declarations[binding],bindingType,false,binding);
+    const test: number = this.newBlock(id); const body: number = this.newBlock(id); const end: number = this.newBlock(id); this.terminate("jump",-1,[test],id); this.block = test;
+    const generator: number = this.emit("borrow",this.typeId("constRef<"+this.result.types[containerType]+">",id),[],container,-1,"constRef",id);
+    const task: number = this.runtime("AsyncGenerator.next",this.typeId("Promise<"+this.result.types[optional]+">",id),[generator],id,["runtime","opaque"]);
+    const next: number = this.suspendTask(id,task,optional); const slot: number = this.local(-1,optional,false,id); this.emit("store",-1,[next],slot,-1,"",id); this.track(slot);
+    const condition: number = this.optionalPresent(slot,id); this.terminate("branch",condition,[body,end],id);
+    this.block = body; this.emit("store",-1,[this.optionalPayload(slot,id)],target,-1,"",id); this.cleanupScopes.push(new IrCleanupScope()); this.track(target);
+    this.breakTargets.push(end); this.continueTargets.push(test); this.breakDepths.push(this.cleanupScopes.length-1); this.continueDepths.push(this.cleanupScopes.length-1);
+    this.statement(bindingChild(n,EdgeRole.Body)); if (this.open()) { this.cleanup(this.cleanupScopes.length-1,id); this.terminate("jump",-1,[test],id); }
+    this.cleanupScopes.pop(); this.breakTargets.pop(); this.continueTargets.pop(); this.breakDepths.pop(); this.continueDepths.pop(); this.block = end;
+  }
   iteration(id: number): void {
     const n = this.node(id); const binding: number = bindingChild(n,EdgeRole.Binding); const source: number = bindingChild(n,n.kind == NodeKind.ForOfStatement ? EdgeRole.Iterable : EdgeRole.Target);
+    if (n.get(AttributeKind.Await) == "true" && genericBase(memoryValue(this.resolved(this.checked.files[this.module].types[source]))) == "AsyncGenerator") { this.asyncIteration(id); return; }
     const container: number = this.materialize(source); const containerType: number = this.result.functions[this.currentFunction].places[container].typeId;
     const bindingType: number = this.typeId(this.checked.files[this.module].types[binding],binding); const awaited: boolean = n.get(AttributeKind.Await) == "true";
     const yielded: number = awaited ? this.typeId("Promise<"+this.result.types[bindingType]+">",id) : bindingType;
