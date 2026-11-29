@@ -139,7 +139,7 @@ export class IrLowering {
         for (let at: number = 0; at < tokens.length && at < arguments.length; at = at+1) value = replaceType(value,tokens[at],arguments[at]);
         const fieldType: number = this.typeId(value,id); this.result.typeDefinitions[index].fields.push(fieldType); this.result.typeDefinitions[index].names.push(member.name);
       }
-    } else if (["Optional","Result","Map","Set","Promise","Generator","AsyncGenerator","pack","variant","iterator","weak","WeakMap","WeakSet"].includes(genericBase(text))) { kind = genericBase(text); arguments = genericArguments(text); }
+    } else if (["Optional","Result","Map","Set","Promise","Generator","AsyncGenerator","IteratorResult","pack","variant","iterator","weak","WeakMap","WeakSet"].includes(genericBase(text))) { kind = genericBase(text); arguments = genericArguments(text); }
     else if (text.startsWith("@")) kind = "parameter";
     else {
       for (const symbol of this.binding.symbols) if (symbol.kind == "builtin-type" && symbol.name == text) kind = "runtime";
@@ -660,7 +660,9 @@ export class IrLowering {
     // #240: yield v en un function*: entrega v (convertido al T de Generator<T>) y se suspende.
     if (kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "yield") {
       const returns: number = this.result.functions[this.currentFunction].returns; const element: number = this.result.typeDefinitions[returns].arguments[0];
-      this.emit("yield",this.typeId("void",id),[this.convert(this.readValue(this.expression(bindingChild(n,EdgeRole.Operand)),id),element,id)],-1,-1,"",id); return -1;
+      // Con Generator<T, N>, el yield vale Optional<N>: lo que pasó next(v).
+      const sent: string = this.checked.files[this.module].types[id];
+      return this.emit("yield",this.typeId(sent == "" || sent == "void" ? "void" : sent,id),[this.convert(this.readValue(this.expression(bindingChild(n,EdgeRole.Operand)),id),element,id)],-1,-1,"",id);
     }
     if (kind == NodeKind.UnaryExpression) return this.emit("unary",typeId,[this.readValue(this.expression(bindingChild(n,EdgeRole.Operand)),id)],-1,-1,n.get(AttributeKind.Operator),id);
     if (kind == NodeKind.UpdateExpression) return this.update(id,typeId);
@@ -1292,6 +1294,7 @@ export class IrLowering {
     // #334: con un receptor constRef<string> / ref<T[]> el tipo llega sin
     // desenvolver; se mira el tipo del valor, como en las llamadas a métodos.
     const valueReceiver: string = memoryValue(receiver);
+    if (genericBase(valueReceiver) == "IteratorResult") return this.runtime("IteratorResult."+name,typeId,[this.expression(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
     if (bytesType(valueReceiver) && (name == "byteLength" || name == "length")) return this.runtime("bytes."+name,typeId,[this.bytesReceiver(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
     if (valueReceiver == "symbol" && name == "description") return this.runtime("symbol.description",typeId,[this.expression(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
     // #233: t.length de una tupla con resto: los fijos más la longitud de la cola.
@@ -1340,7 +1343,7 @@ export class IrLowering {
     const target: number = this.local(this.binding.files[this.module].declarations[binding],bindingType,false,binding);
     const test: number = this.newBlock(id); const body: number = this.newBlock(id); const end: number = this.newBlock(id); this.terminate("jump",-1,[test],id); this.block = test;
     const generator: number = this.emit("borrow",this.typeId("constRef<"+this.result.types[containerType]+">",id),[],container,-1,"constRef",id);
-    const task: number = this.runtime("AsyncGenerator.next",this.typeId("Promise<"+this.result.types[optional]+">",id),[generator],id,["runtime","opaque"]);
+    const task: number = this.runtime("AsyncGenerator.step",this.typeId("Promise<"+this.result.types[optional]+">",id),[generator],id,["runtime","opaque"]);
     const next: number = this.suspendTask(id,task,optional); const slot: number = this.local(-1,optional,false,id); this.emit("store",-1,[next],slot,-1,"",id); this.track(slot);
     const condition: number = this.optionalPresent(slot,id); this.terminate("branch",condition,[body,end],id);
     this.block = body; this.emit("store",-1,[this.optionalPayload(slot,id)],target,-1,"",id); this.cleanupScopes.push(new IrCleanupScope()); this.track(target);

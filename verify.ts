@@ -102,7 +102,9 @@ export class IrVerifier {
     } else if (i.op == "yield") {
       // #240: solo en un function*, con un valor del T de su Generator<T>.
       const returns = this.project.typeDefinitions[f.returns];
-      if (!f.generator || !["Generator","AsyncGenerator"].includes(returns.kind) || returns.arguments.length != 1 || i.operands.length != 1 || i.operands[0] < 0 || i.operands[0] >= f.values.length || f.values[i.operands[0]] != returns.arguments[0]) this.error(i.source,"yield inválido");
+      // Con Generator<T, N>, el yield vale Optional<N> (lo que llega de next(v)).
+      const sentOk: boolean = returns.arguments.length == 1 ? !hasResult : returns.arguments.length == 2 && (!hasResult || (this.project.typeDefinitions[i.typeId].kind == "Optional" && this.project.typeDefinitions[i.typeId].arguments[0] == returns.arguments[1]));
+      if (!f.generator || !["Generator","AsyncGenerator"].includes(returns.kind) || !sentOk || i.operands.length != 1 || i.operands[0] < 0 || i.operands[0] >= f.values.length || f.values[i.operands[0]] != returns.arguments[0]) this.error(i.source,"yield inválido");
     } else if (i.op == "resume") {
       if (!f.asynchronous || (i.continuation) < 0 || i.continuation >= f.blocks.length || f.blocks[i.continuation].terminator != "suspend" || i.operands.length != 0) this.error(i.source,"Reanudación inválida");
       else { const task: number = f.blocks[i.continuation].value; if (!this.value(f,task) || this.project.typeDefinitions[f.values[task]].kind != "Promise" || this.project.typeDefinitions[f.values[task]].arguments[0] != i.typeId || hasResult != (resultType != "void")) this.error(i.source,"Tipo de reanudación incompatible"); }
