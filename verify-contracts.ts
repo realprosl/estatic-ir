@@ -7,7 +7,7 @@ export function verifyIrTables(project: constRef<IrProject>): IrIssue[] {
   if (project.typeDefinitions.length != count) { issues.push(new IrIssue("IR_INVALID","Tabla de tipos incompleta",source)); return issues; }
   for (let at: number = 0; at < count; at = at+1) {
     const shape = project.typeDefinitions[at];
-    if (!["scalar","ref","constRef","ptr","constPtr","readonly","rc","constRc","function","array","fixedArray","tuple","sum","intersection","variant","enum","union","interface","record","Optional","Result","Map","Set","Promise","Generator","pack","iterator","runtime","parameter","literal"].includes(shape.kind)) issues.push(new IrIssue("IR_INVALID","Shape desconocida",source));
+    if (!["scalar","ref","constRef","ptr","constPtr","readonly","rc","constRc","weak","function","array","fixedArray","tuple","sum","intersection","variant","enum","union","interface","record","Optional","Result","Map","Set","Promise","Generator","pack","iterator","runtime","parameter","literal"].includes(shape.kind)) issues.push(new IrIssue("IR_INVALID","Shape desconocida",source));
     for (const child of shape.arguments) if (child < 0 || child >= count) issues.push(new IrIssue("IR_INVALID","Argumento de tipo inexistente",source));
     for (const child of shape.fields) if (child < 0 || child >= count) issues.push(new IrIssue("IR_INVALID","Campo de tipo inexistente",source));
     if (shape.methods.length != shape.methodTypes.length) issues.push(new IrIssue("IR_INVALID","Tabla de métodos incompleta",source));
@@ -15,7 +15,7 @@ export function verifyIrTables(project: constRef<IrProject>): IrIssue[] {
     for (const child of shape.variants) if (child < 0 || child >= count) issues.push(new IrIssue("IR_INVALID","Variante de tipo inexistente",source));
     if (shape.fields.length != shape.names.length) issues.push(new IrIssue("IR_INVALID","Tabla de campos incompatible",source));
     let names: string[] = []; for (const name of shape.names) { if (name == "" || names.includes(name)) issues.push(new IrIssue("IR_INVALID","Identidad de campo duplicada/vacía",source)); names.push(name); }
-    const unary: boolean = ["ref","constRef","ptr","constPtr","readonly","rc","constRc","array","fixedArray","Optional","Set","Promise","enum","variant"].includes(shape.kind);
+    const unary: boolean = ["ref","constRef","ptr","constPtr","readonly","rc","constRc","weak","array","fixedArray","Optional","Set","Promise","enum","variant"].includes(shape.kind);
     const binary: boolean = ["Map","Result","iterator"].includes(shape.kind);
     if ((unary && shape.arguments.length != 1) || (binary && shape.arguments.length != 2) || (shape.kind == "function" && shape.arguments.length == 0)) issues.push(new IrIssue("IR_INVALID","Aridad de shape incompatible",source));
     if ((shape.kind == "fixedArray" ? (shape.length) < 0 || shape.length % 1 != 0 : shape.length != -1)) issues.push(new IrIssue("IR_INVALID","Longitud de shape incompatible",source));

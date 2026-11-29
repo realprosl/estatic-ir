@@ -135,7 +135,7 @@ export class IrLowering {
         for (let at: number = 0; at < tokens.length && at < arguments.length; at = at+1) value = replaceType(value,tokens[at],arguments[at]);
         const fieldType: number = this.typeId(value,id); this.result.typeDefinitions[index].fields.push(fieldType); this.result.typeDefinitions[index].names.push(member.name);
       }
-    } else if (["Optional","Result","Map","Set","Promise","Generator","pack","variant","iterator"].includes(genericBase(text))) { kind = genericBase(text); arguments = genericArguments(text); }
+    } else if (["Optional","Result","Map","Set","Promise","Generator","pack","variant","iterator","weak"].includes(genericBase(text))) { kind = genericBase(text); arguments = genericArguments(text); }
     else if (text.startsWith("@")) kind = "parameter";
     else {
       for (const symbol of this.binding.symbols) if (symbol.kind == "builtin-type" && symbol.name == text) kind = "runtime";
@@ -445,7 +445,13 @@ export class IrLowering {
       if (genericBase(target) != "Optional") this.fail(id,"undefined solo puede usarse donde se espera un T | undefined");
       return this.emit("none",this.typeId(target,id),[],-1,-1,"",id);
     }
-    let value: number = this.expressionInner(id); const conversion: string = this.checked.files[this.module].conversions[id];
+    const conversion: string = this.checked.files[this.module].conversions[id];
+    // #244: un weak se crea prestando el rc de su variable: copiarlo a un temporal mantendría vivo el objeto.
+    if (genericBase(conversion) == "weak" && this.purePlace(id)) {
+      const source: number = this.typeId(this.checked.files[this.module].types[id],id); const p: number = this.unwrappedPlace(id,source);
+      if (p >= 0 && this.result.functions[this.currentFunction].places[p].typeId == source) return this.convert(this.emit("borrow",this.typeId("constRef<"+this.result.types[source]+">",id),[],p,-1,"constRef",id),this.typeId(conversion,id),id);
+    }
+    let value: number = this.expressionInner(id);
     if (conversion != "" && !["ref","constRef"].includes(memoryMode(conversion))) value = this.convert(value,this.typeId(conversion,id),id); return value;
   }
   materializeConstant(evaluator: constRef<NativeComptime>, value: number, id: number): number {

@@ -10,6 +10,8 @@ export function irAssignable(project: constRef<IrProject>, from: number, to: num
   if (["ref","constRef"].includes(b.kind)) return a.kind == "ref" && b.kind == "constRef" && a.arguments.length == 1 && b.arguments.length == 1 && a.arguments[0] == b.arguments[0];
   if (numericType(project.types[from]) && numericType(project.types[to])) return true;
   // #243: rc<T> se comparte como constRc<T>.
+  if (b.kind == "weak" && ["ref","constRef"].includes(a.kind) && a.arguments.length == 1) return irAssignable(project,a.arguments[0],to,depth+1);
+  if (b.kind == "weak" && a.kind == "rc") return a.arguments.length == 1 && b.arguments.length == 1 && a.arguments[0] == b.arguments[0];
   if (b.kind == "constRc") return a.kind == "rc" && a.arguments.length == 1 && b.arguments.length == 1 && a.arguments[0] == b.arguments[0];
   if (a.kind == "enum" && a.arguments.length == 1) return irAssignable(project,a.arguments[0],to,depth+1);
   // Un literal de tipo se ensancha a su primitivo; dos literales solo son

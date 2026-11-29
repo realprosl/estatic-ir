@@ -25,7 +25,8 @@ export class IrBorrowAnalysis {
       for (const block of this.body.blocks) for (const i of block.instructions) {
         let values: number[] = [];
         if (["load","move"].includes(i.op) && i.place >= 0) values = this.placeUses(i.place);
-        if (["convert","closure","aggregate","record","own"].includes(i.op)) for (const operand of i.operands) if (operand >= 0 && operand < this.values.length) values = irLeaseUnion(values,this.values[operand].values);
+        // #244: un weak no presta: se crea a partir del rc y ya no depende de él.
+        if (["convert","closure","aggregate","record","own"].includes(i.op) && !(i.op == "convert" && i.typeId >= 0 && i.typeId < this.typeNames.length && this.typeNames[i.typeId].startsWith("weak<"))) for (const operand of i.operands) if (operand >= 0 && operand < this.values.length) values = irLeaseUnion(values,this.values[operand].values);
         if (i.op == "store" && i.place >= 0 && i.operands.length == 1 && i.operands[0] >= 0) {
           const next: number[] = irLeaseUnion(this.places[i.place].values,this.values[i.operands[0]].values); if (!irLeaseEqual(next,this.places[i.place].values)) { this.places[i.place].values = next; changed = true; }
         }
