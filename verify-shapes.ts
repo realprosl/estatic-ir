@@ -1,5 +1,5 @@
 import { IrProject, IrFunction, IrInstruction } from "./model";
-import { numericType, primitiveType, splitTypes } from "../checker/index";
+import { numericType, primitiveType, splitTypes, typedArrayElement } from "../checker/index";
 export function irAssignable(project: constRef<IrProject>, from: number, to: number, depth: number): boolean {
   if (from < 0 || to < 0 || from >= project.types.length || to >= project.types.length || depth > 64) return false;
   if (from == to) return true;
@@ -58,6 +58,8 @@ export function irElement(project: constRef<IrProject>, f: constRef<IrFunction>,
   if (shape.kind == "array" || shape.kind == "fixedArray") return shape.arguments[0];
   if ((shape.kind == "tuple" || shape.kind == "pack")) { const at: number = irConstantIndex(f,index); return at >= 0 && at < shape.arguments.length ? shape.arguments[at] : -1; }
   if (project.types[container] == "string") return container;
+  // #241: un typed array (shape runtime) se indexa por su tipo de elemento.
+  if (shape.kind == "runtime") { const element: string = typedArrayElement(project.types[container]); if (element != "") for (let at: number = 0; at < project.types.length; at = at + 1) if (project.types[at] == element && project.typeDefinitions[at].kind == "scalar") return at; }
   return -1;
 }
 export function verifyShapeInstruction(project: constRef<IrProject>, f: constRef<IrFunction>, i: constRef<IrInstruction>): string {

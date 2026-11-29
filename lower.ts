@@ -2,7 +2,7 @@ import {profileBegin,profileEnd} from "../analysis/index";
 import { IrDispatch, IrCleanupScope, IrRuntimeContract, IrType, IrSource, IrPlace, IrInstruction, IrBlock, IrFunction, IrModule, IrIssue, IrProject, IrAnnotation } from "./model";
 import { ModuleGraph } from "../modules/index";
 import { BindingResult, bindingChild } from "../binder/index";
-import { CheckResult, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
+import { bytesType, typedArrayElement, CheckResult, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
 import { AstNode, NodeKind, EdgeRole, AttributeKind, nodeKindName, operatorMethodNames } from "../parser/index";
 import { irNumericWidth, irNumericKind, irNumericSigned } from "./type-traits";
 import { finishBorrows } from "./borrows";
@@ -17,6 +17,7 @@ function irIndex(values: number[], value: number): number { for (let i: number =
 
 function memoryMode(text: string): string { const base: string = genericBase(text); return ["ptr","constPtr","ref","constRef","readonly"].includes(base) ? base : ""; }
 function memoryInner(text: string): string { return memoryMode(text) == "" ? text : genericArguments(text)[0]; }
+function borrowedType(text: string): boolean { return memoryMode(text) == "ref" || memoryMode(text) == "constRef"; }
 function memoryValue(text: string): string { let value: string = text; while (memoryMode(value) != "") value = memoryInner(value); return value; }
 function irSameNumbers(left: number[], right: number[]): boolean { if (left.length != right.length) return false; for (let i: number = 0; i < left.length; i = i+1) if (left[i] != right[i]) return false; return true; }
 
@@ -852,6 +853,16 @@ export class IrLowering {
   }
   classConstruct(id: number, typeId: number): number {
     const valueType: string = memoryValue(this.result.types[typeId]); const valueId: number = this.typeId(valueType,id); const nominal: number = canonicalSymbol(valueType);
+    if (bytesType(valueType)) {
+      // #241: un buffer o typed array propio, o una vista (préstamo) materializada en un local oculto.
+      const formals: string[] = functionParams(this.resolved(this.checked.files[this.module].signatures[id])); let actuals: number[] = []; let at: number = 0;
+      for (const e of this.node(id).edges) if (e.role == EdgeRole.Args) { actuals.push(at < formals.length ? this.convert(this.argumentValue(e.node,formals[at]),this.typeId(formals[at],e.node),e.node) : this.expression(e.node)); at = at+1; }
+      const view: boolean = formals.length > 0 && borrowedType(formals[0]);
+      const built: number = this.runtime(view ? "bytes.view" : "bytes.construct",valueId,actuals,id,["runtime","opaque"]);
+      if (!view) return built;
+      const p: number = this.local(-1,valueId,false,id); this.emit("store",-1,[built],p,-1,"",id); this.track(p);
+      return this.emit("borrow",typeId,[],p,-1,this.result.typeDefinitions[typeId].kind,id);
+    }
     if (["Map","Set"].includes(genericBase(valueType))) { let sources: number[] = []; for (const e of this.node(id).edges) if (e.role == EdgeRole.Args) sources.push(this.expression(e.node)); return this.emit("collection",valueId,sources,-1,-1,"",id); }
     if (nominal < 0) { this.fail(id,"Construcción sin tipo nominal"); return -1; }
     const owner = this.binding.symbols[nominal]; const declaration = this.graph.modules[owner.module].cached.result.ast.nodes[owner.node];
@@ -1144,7 +1155,7 @@ export class IrLowering {
     let operands: number[] = []; let effects: string[] = ["runtime"]; let mutatedPlace: number = -1; let mutatedType: string = "";
     const receiverSymbol: number = this.reference(receiver);
     if (!(receiverSymbol >= 0 && (this.binding.symbols[receiverSymbol].module) < 0 && this.kindOf(receiver) == NodeKind.IdentifierExpression) && receiverType != "namespace" && !receiverType.startsWith("class:") && !receiverType.startsWith("!")) {
-      if (receiverType == "Server" || ["push","pop","sort","shift","unshift","reverse","fill","splice","set","add","delete","clear"].includes(name)) {
+      if (receiverType == "Server" || ["push","pop","sort","shift","unshift","reverse","fill","splice","set","add","delete","clear"].includes(name) || (receiverType == "DataView" && name.startsWith("set"))) {
         // #195: el préstamo mutable del receptor se toma después de evaluar los
         // argumentos (this.lista.push(this.metodoQueMuta()) no choca).
         mutatedPlace = this.unwrappedPlace(receiver,this.typeId(receiverType,id)); mutatedType = receiverType; effects.push("mutate");
@@ -1152,7 +1163,7 @@ export class IrLowering {
         const actual: number = this.typeId(this.checked.files[this.module].types[receiver],receiver);
         // Read-only calls on collection places borrow them too: loading by value copies the whole Map/Set/array per call.
         // Strings también: this.text.charAt(i) copiaba el string entero en cada llamada.
-        const collection: boolean = ["Map","Set"].includes(genericBase(receiverType)) || receiverType.endsWith("[]") || receiverType == "string";
+        const collection: boolean = ["Map","Set"].includes(genericBase(receiverType)) || receiverType.endsWith("[]") || receiverType == "string" || bytesType(receiverType);
         let borrowed: number = -1;
         if (!this.result.typeDefinitions[actual].resource && collection && this.purePlace(receiver)) {
           const element: number = this.typeId(receiverType,id); const p: number = this.unwrappedPlace(receiver,element);
@@ -1168,7 +1179,16 @@ export class IrLowering {
     if (mutatedPlace >= 0) { let ordered: number[] = [this.emit("address",this.typeId("ref<"+mutatedType+">",id),[],mutatedPlace,-1,"",id)]; for (const operand of operands) ordered.push(operand); operands = ordered; }
     this.mutatedPlace = mutatedPlace;
     const base: string = receiverType.startsWith("!") ? receiverType : genericBase(memoryValue(receiverType)) != "" ? genericBase(memoryValue(receiverType)) : receiverType.endsWith("[]") ? "array" : receiverType;
-    return this.runtime(base+"."+name,typeId,operands,id,effects);
+    return this.runtime((bytesType(receiverType) ? "bytes" : base)+"."+name,typeId,operands,id,effects);
+  }
+  // #241: el receptor de una lectura de bytes se presta (constRef) si es un place; no se copia.
+  bytesReceiver(id: number): number {
+    const valueType: string = this.checked.files[this.module].types[id];
+    if (!borrowedType(valueType) && this.purePlace(id)) {
+      const element: number = this.typeId(memoryValue(valueType),id); const p: number = this.unwrappedPlace(id,element);
+      if (p >= 0) return this.emit("borrow",this.typeId("constRef<"+memoryValue(valueType)+">",id),[],p,-1,"constRef",id);
+    }
+    return this.expression(id);
   }
   memberValue(id: number, typeId: number): number {
     const n = this.node(id); const symbol: number = this.checked.files[this.module].members[id];
@@ -1186,6 +1206,7 @@ export class IrLowering {
     // #334: con un receptor constRef<string> / ref<T[]> el tipo llega sin
     // desenvolver; se mira el tipo del valor, como en las llamadas a métodos.
     const valueReceiver: string = memoryValue(receiver);
+    if (bytesType(valueReceiver) && (name == "byteLength" || name == "length")) return this.runtime("bytes."+name,typeId,[this.bytesReceiver(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
     if (valueReceiver == "symbol" && name == "description") return this.runtime("symbol.description",typeId,[this.expression(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
     if (["length","size","kind","ok"].includes(name) && (valueReceiver == "string" || valueReceiver.endsWith("[]") || fixedArraySize(valueReceiver) >= 0 || semanticTuple(valueReceiver) || ["Map","Set","Optional","Result"].includes(genericBase(valueReceiver)))) { const input: number = bindingChild(n,EdgeRole.Object); const actual: number = this.typeId(this.checked.files[this.module].types[input],input); let value: number = -1;
       // #289: si el receptor es un place se lee prestado (sin copiar el array o el string).

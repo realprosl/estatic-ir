@@ -86,12 +86,15 @@ export class IrVerifier {
       let valid: boolean = false;
       if (i.text == "!") valid = a == "boolean" && resultType == "boolean";
       if (["+","-","~"].includes(i.text)) valid = numericType(a) && resultType == nativeUnaryPromotion(a);
+      if (i.text == "-" && a == "bigint") valid = resultType == "bigint";
       if (!hasResult || i.operands.length != 1 || !valid) this.error(i.source,"Operación unaria inválida");
     } else if (i.op == "binary") {
       let valid: boolean = false;
       if (["+","-","*","/","%","**","&","|","^","<<",">>"].includes(i.text)) valid = numericType(a) && numericType(b) && resultType == nativeBinaryPromotion(a,b,i.text);
+      // #237: aritmética bigint con bigint.
+      if (["+","-","*","/","%","**"].includes(i.text) && a == "bigint") valid = b == "bigint" && resultType == "bigint";
       if (i.text == "+" && resultType == "string") valid = (a == "string" || b == "string") && primitiveType(a) && primitiveType(b);
-      if (["<",">","<=",">="].includes(i.text)) valid = resultType == "boolean" && ((numericType(a) && numericType(b)) || (a == "string" && b == "string"));
+      if (["<",">","<=",">="].includes(i.text)) valid = resultType == "boolean" && ((numericType(a) && numericType(b)) || (a == "string" && b == "string") || (a == "bigint" && b == "bigint"));
       if (["==","!="].includes(i.text)) valid = resultType == "boolean" && (a == b || (numericType(a) && numericType(b)));
       if (!hasResult || i.operands.length != 2 || !valid) this.error(i.source,"Operación binaria inválida");
     } else if (i.op == "dropFrame") {
