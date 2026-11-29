@@ -304,6 +304,34 @@ export class IrLowering {
       values.push(this.emit("collection",mapId,[list],-1,-1,"",id)); names.push("#resto");
       const built: number = this.emit("record",typeId,values,-1,-1,this.result.typeDefinitions[typeId].tag,id); this.setNames(names); return built;
     }
+    // #409: { ...origen, campo: v }: cada campo sale del último que lo aporta (propiedad o spread).
+    let hasSpread: boolean = false; for (const e of n.edges) if (e.role == EdgeRole.Properties && this.kindOf(e.node) == NodeKind.SpreadElement) hasSpread = true;
+    if (hasSpread) {
+      const shape = this.result.typeDefinitions[typeId]; let providers: number[] = []; for (const field of shape.names) providers.push(-1);
+      let nodes: number[] = []; let evaluated: number[] = [];
+      for (const e of n.edges) if (e.role == EdgeRole.Properties) {
+        if (this.kindOf(e.node) == NodeKind.SpreadElement) {
+          const source: number = this.childOf(e.node,EdgeRole.Expression); let p: number = this.materialize(source);
+          while (p >= 0 && ["ref","constRef","ptr","constPtr","readonly","rc","constRc"].includes(this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId].kind)) p = this.projection(p,"deref",this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId].arguments[0],-1,-1,id);
+          nodes.push(e.node); evaluated.push(p);
+          const sourceShape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId];
+          for (let f: number = 0; f < shape.names.length; f = f+1) for (const name of sourceShape.names) if (name == shape.names[f]) providers[f] = nodes.length-1;
+        } else {
+          nodes.push(e.node); evaluated.push(this.expression(this.childOf(e.node,EdgeRole.Value)));
+          for (let f: number = 0; f < shape.names.length; f = f+1) if (shape.names[f] == this.attributeOf(e.node,AttributeKind.Key)) providers[f] = nodes.length-1;
+        }
+      }
+      for (let f: number = 0; f < shape.names.length; f = f+1) {
+        const at: number = providers[f]; if (at < 0) continue; let value: number = -1;
+        if (this.kindOf(nodes[at]) == NodeKind.SpreadElement) {
+          const p: number = evaluated[at]; const sourceShape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId]; let index: number = -1;
+          for (let k: number = 0; k < sourceShape.names.length; k = k+1) if (sourceShape.names[k] == shape.names[f]) index = k;
+          value = this.emit("load",sourceShape.fields[index],[],this.projection(p,"field",sourceShape.fields[index],-1,index,nodes[at]),-1,"",nodes[at]);
+        } else value = evaluated[at];
+        values.push(this.convert(value,shape.fields[f],nodes[at])); names.push(shape.names[f]);
+      }
+      const built: number = this.emit(shape.kind == "variant" ? "variant" : "record",typeId,values,-1,-1,shape.tag,id); this.setNames(names); return built;
+    }
     for (const e of n.edges) if (e.role == EdgeRole.Properties) { const name: string = this.attributeOf(e.node,AttributeKind.Key); names.push(name); let value: number = this.expression(this.childOf(e.node,EdgeRole.Value)); for (let field: number = 0; field < this.result.typeDefinitions[typeId].names.length; field = field+1) if (this.result.typeDefinitions[typeId].names[field] == name) value = this.convert(value,this.result.typeDefinitions[typeId].fields[field],e.node); values.push(value); }
     const result: number = this.emit(this.result.typeDefinitions[typeId].kind == "variant" ? "variant" : "record",typeId,values,-1,-1,this.result.typeDefinitions[typeId].tag,id); this.setNames(names); return result;
   }
@@ -688,6 +716,7 @@ export class IrLowering {
       const p: number = this.assignmentPlace(id); if (p < 0) return -1;
       return this.result.typeDefinitions[typeId].kind == "ref" ? this.emit("borrow",typeId,[],p,-1,"ref",id) : this.emit("load",typeId,[],p,-1,"",id);
     }
+    if (kind == NodeKind.CallExpression && n.get(AttributeKind.Callee) == "") return this.call(id,typeId,-1,this.readValue(this.expression(bindingChild(n,EdgeRole.Expression)),id));
     if (kind == NodeKind.CallExpression) return this.call(id,typeId);
     this.fail(id,"Operación sin contrato de lowering: "+nodeKindName(kind)); return -1;
   }
