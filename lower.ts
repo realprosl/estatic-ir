@@ -628,6 +628,7 @@ export class IrLowering {
   binary(op: string, left: number, right: number, expected: number, id: number): number {
     left = this.readValue(left,id); right = this.readValue(right,id);
     if (left < 0 || right < 0) return -1;
+    if (op == ">>>") { const plain: number = this.typeId("number",id); return this.runtime("numeric.unsignedShiftRight",plain,[this.convert(left,plain,id),this.convert(right,plain,id)],id,["runtime","read"]); }
     if (this.result.typeDefinitions[this.valueType(left)].kind == "enum") left = this.convert(left,this.result.typeDefinitions[this.valueType(left)].arguments[0],id);
     if (this.result.typeDefinitions[this.valueType(right)].kind == "enum") right = this.convert(right,this.result.typeDefinitions[this.valueType(right)].arguments[0],id);
     const a: string = this.result.types[this.valueType(left)]; const b: string = this.result.types[this.valueType(right)];
@@ -656,6 +657,8 @@ export class IrLowering {
     if (exact != "" && (kind == NodeKind.LiteralExpression || kind == NodeKind.UnaryExpression)) return this.emit("constant",typeId,[],-1,-1,exact,id);
     if (kind == NodeKind.LiteralExpression) {
       let text: string = n.get(AttributeKind.LiteralType) == "number" ? n.get(AttributeKind.Raw) : n.get(AttributeKind.Value);
+      // #414: las partes de un tagged template llegan en crudo, como las de un template.
+      if (n.get(AttributeKind.Form) == "template") text = this.decodeTemplatePart(text);
       const exact: string = this.checked.files[this.module].exactIntegers[id]; if (exact != "") text = exact;
       return this.emit("constant",typeId,[],-1,-1,text,id);
     }
@@ -955,6 +958,13 @@ export class IrLowering {
     }
     if (callee >= 0 && this.result.functions[callee].captureTypes.length > 0) { callable = this.closureValue(owner,selected,signature,id); callee = -1; }
     if (callable >= 0) operands = [callable].concat(operands);
+    // #411: sobrecarga al estilo TypeScript: la implementación devuelve la unión y la firma elegida, uno de sus miembros.
+    if (callee >= 0 && callable < 0 && intrinsic == "" && !escape && this.result.functions[callee].returns != typeId && ["sum","union"].includes(this.result.typeDefinitions[this.result.functions[callee].returns].kind)) {
+      const returns: number = this.result.functions[callee].returns;
+      const wide: number = this.emit(this.result.functions[callee].asynchronous ? "taskCreate" : "call",returns,operands,-1,callee,"",id);
+      const p: number = this.local(-1,returns,false,id); this.emit("store",-1,[wide],p,-1,"",id); this.track(p);
+      return this.emit("load",typeId,[],this.projection(p,"checkedView",typeId,-1,-1,id),-1,"",id);
+    }
     const result: number = this.emit(escape ? "backendEscape" : intrinsic != "" ? "intrinsic" : callable >= 0 ? "callIndirect" : callee >= 0 && this.result.functions[callee].asynchronous ? "taskCreate" : "call",typeId,operands,-1,callee,intrinsic,id);
     if (callable >= 0) this.result.functions[this.currentFunction].blocks[this.block].instructions[this.result.functions[this.currentFunction].blocks[this.block].instructions.length-1].signature = this.typeId(signature,id);
     return result;
@@ -1326,6 +1336,8 @@ export class IrLowering {
     if (genericBase(valueReceiver) == "IteratorResult") return this.runtime("IteratorResult."+name,typeId,[this.expression(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
     if (bytesType(valueReceiver) && (name == "byteLength" || name == "length")) return this.runtime("bytes."+name,typeId,[this.bytesReceiver(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
     if (valueReceiver == "symbol" && name == "description") return this.runtime("symbol.description",typeId,[this.expression(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
+    // La longitud de una tupla fija es una constante.
+    if (name == "length" && semanticTuple(valueReceiver) && tupleRest(valueReceiver) == "") return this.emit("constant",typeId,[],-1,-1,numberToString(splitTypes(valueReceiver.slice(1,valueReceiver.length-1),",").length),id);
     // #233: t.length de una tupla con resto: los fijos más la longitud de la cola.
     if (name == "length" && tupleRest(valueReceiver) != "") {
       const tupleType: number = this.typeId(valueReceiver,id); const shape = this.result.typeDefinitions[tupleType]; const fixedCount: number = shape.arguments.length - 1;
