@@ -119,6 +119,20 @@ test('librería con código nativo: sources a .a cacheado, includeDirs, linkLibr
  writeFileSync(join(lib,'native/cubo.c'),'esto no es C\n');
  r=spawnSync(compiler,['run','--config',config],{cwd:project,encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.notEqual(r.status,0);assert.match(r.stdout+r.stderr,/No se pudo compilar .*cubo\.c/);
 });
+// #215 tanda 4: bindings de la distribución en runtime/bindings/<nombre>/.
+test('binding de la distribución: estatic:zlib compila su .a una vez y solo enlaza -lz si se importa (#215)',{skip:!process.env.ESTATIC_NATIVE_COMPILER},()=>{
+ const work=mkdtempSync(join(directory,'binding-'));const binding=join(root,'runtime/bindings/zlib');rmSync(join(binding,'.estatic-build'),{recursive:true,force:true});
+ const build=(source:string)=>{const entry=join(work,'main.ets');writeFileSync(entry,source);const r=spawnSync(compiler,[entry,'-o',join(work,'main.cpp'),'--binary',join(work,'main'),'--build','--verbose','--no-progress'],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root,ESTC_OBJECT_CACHE:join(work,'objects')}});assert.equal(r.status,0,r.stdout+r.stderr);return r.stdout+r.stderr;};
+ const program='import { crc32, adler32, deflate, inflate } from "estatic:zlib";\nconst text: string = "hola hola hola hola hola hola";\nconst packed: string = deflate(text, 9);\nprint(crc32("123456789"));\nprint(adler32("Wikipedia"));\nprint(packed.length < text.length);\nprint(inflate(packed, text.length) == text);\n';
+ let log=build(program);assert.match(log,/ -lz\b/);assert.match(log,/libzlib\.a/);
+ assert.equal(spawnSync(join(work,'main'),[],{encoding:'utf8'}).stdout,'3421780262\n300286872\ntrue\ntrue\n');
+ const archives=()=>readdirSync(join(binding,'.estatic-build'),{recursive:true}).map(String).filter(f=>f.endsWith('libzlib.a'));
+ assert.equal(archives().length,1);const before=statSync(join(binding,'.estatic-build',archives()[0])).mtimeMs;
+ build(program.replace('"123456789"','"abc"'));assert.equal(statSync(join(binding,'.estatic-build',archives()[0])).mtimeMs,before,'el .a se reutiliza');
+ log=build('print(1);\n');assert.doesNotMatch(log,/ -lz\b|libzlib/);
+ // install.sh las precompila con --prepare-bindings.
+ const prepared=spawnSync(compiler,['--prepare-bindings'],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.equal(prepared.status,0,prepared.stderr);assert.match(prepared.stdout,/^binding zlib: .*libzlib\.a$/m);
+});
 // #361: -O0 por defecto (compila antes); --release añade compiler.releaseFlags (o -O2).
 test('etsc --release optimiza y sin él compila con -O0 (#361)',{skip:!process.env.ESTATIC_NATIVE_COMPILER},()=>{
  const entry=join(directory,'release.ets');writeFileSync(entry,'print(6*7);\n');
