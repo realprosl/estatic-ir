@@ -1043,11 +1043,16 @@ export class IrLowering {
     this.block = join; return this.emit(this.result.typeDefinitions[typeId].resource ? "move" : "load",typeId,[],result,-1,"",id);
   }
   optionalAccess(id: number, typeId: number): number {
-    const n = this.node(id); const object: number = bindingChild(n,EdgeRole.Object); const input: number = this.optionalInput(object,id); const condition: number = this.optionalPresent(input,id);
+    const n = this.node(id); const object: number = bindingChild(n,EdgeRole.Object);
+    // #246: o?.x con o un Optional<ptr<T>> (recurso) de un place: se mira en su sitio, sin copiarlo ni moverlo.
+    const inPlace: boolean = this.result.typeDefinitions[this.typeId(this.checked.files[this.module].types[object],object)].resource && this.purePlace(object);
+    const input: number = inPlace ? this.rootPlace(object) : this.optionalInput(object,id); const condition: number = this.optionalPresent(input,id);
     const returnsVoid: boolean = this.result.types[typeId] == "void"; const output: number = returnsVoid ? -1 : this.result.typeDefinitions[typeId].arguments[0];
     const result: number = returnsVoid ? -1 : this.local(-1,typeId,false,id); if (result >= 0) this.track(result);
     const yes: number = this.newBlock(id); const no: number = this.newBlock(id); const join: number = this.newBlock(id); this.terminate("branch",condition,[yes,no],id);
-    this.block = yes; const payload: number = this.optionalPayload(input,id); const p: number = this.local(-1,this.valueType(payload),false,id); this.emit("store",-1,[payload],p,-1,"",id); this.track(p);
+    this.block = yes; let p: number = -1;
+    if (inPlace) p = this.projection(input,"checkedView",this.result.typeDefinitions[this.result.functions[this.currentFunction].places[input].typeId].arguments[0],-1,-1,id);
+    else { const payload: number = this.optionalPayload(input,id); p = this.local(-1,this.valueType(payload),false,id); this.emit("store",-1,[payload],p,-1,"",id); this.track(p); }
     this.overrideNodes.push(object); this.overridePlaces.push(p); this.optionalActive.push(id);
     const value: number = n.kind == NodeKind.MemberCallExpression ? this.methodCall(id,output < 0 ? typeId : output) : this.memberValue(id,output);
     this.overrideNodes.pop(); this.overridePlaces.pop(); this.optionalActive.pop();
@@ -1164,7 +1169,7 @@ export class IrLowering {
     let operands: number[] = []; let effects: string[] = ["runtime"]; let mutatedPlace: number = -1; let mutatedType: string = "";
     const receiverSymbol: number = this.reference(receiver);
     if (!(receiverSymbol >= 0 && (this.binding.symbols[receiverSymbol].module) < 0 && this.kindOf(receiver) == NodeKind.IdentifierExpression) && receiverType != "namespace" && !receiverType.startsWith("class:") && !receiverType.startsWith("!")) {
-      if (receiverType == "Server" || ["push","pop","sort","shift","unshift","reverse","fill","splice","set","add","delete","clear"].includes(name) || (receiverType == "DataView" && name.startsWith("set"))) {
+      if (receiverType == "Server" || ["push","pop","sort","shift","unshift","reverse","fill","splice","set","add","delete","clear"].includes(name) || (receiverType == "DataView" && name.startsWith("set")) || (genericBase(receiverType) == "Optional" && name == "take")) {
         // #195: el préstamo mutable del receptor se toma después de evaluar los
         // argumentos (this.lista.push(this.metodoQueMuta()) no choca).
         mutatedPlace = this.unwrappedPlace(receiver,this.typeId(receiverType,id)); mutatedType = receiverType; effects.push("mutate");
