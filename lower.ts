@@ -15,7 +15,7 @@ import { decodeEscapes } from "../lexer/index";
 
 function irIndex(values: number[], value: number): number { for (let i: number = 0; i < values.length; i = i+1) if (values[i] == value) return i; return -1; }
 
-function memoryMode(text: string): string { const base: string = genericBase(text); return ["ptr","constPtr","ref","constRef","readonly"].includes(base) ? base : ""; }
+function memoryMode(text: string): string { const base: string = genericBase(text); return ["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(base) ? base : ""; }
 function memoryInner(text: string): string { return memoryMode(text) == "" ? text : genericArguments(text)[0]; }
 function borrowedType(text: string): boolean { return memoryMode(text) == "ref" || memoryMode(text) == "constRef"; }
 function memoryValue(text: string): string { let value: string = text; while (memoryMode(value) != "") value = memoryInner(value); return value; }
@@ -178,7 +178,7 @@ export class IrLowering {
   unwrappedPlace(id: number, expected: number): number {
     let place: number = this.materialize(id); let count: number = 0;
     while (place >= 0 && this.result.functions[this.currentFunction].places[place].typeId != expected && count < 8) {
-      const shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId]; if (!["ref","constRef","ptr","constPtr","readonly"].includes(shape.kind)) break;
+      const shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId]; if (!["ref","constRef","ptr","constPtr","readonly","rc","constRc"].includes(shape.kind)) break;
       place = this.projection(place,"deref",shape.arguments[0],-1,-1,id); count = count+1;
     }
     return place;
@@ -214,7 +214,7 @@ export class IrLowering {
       if (base >= 0) { const actual: number = this.result.functions[this.currentFunction].places[base].typeId; const expected: number = this.overrideNodes.includes(object) ? actual : this.typeId(this.checked.files[this.module].types[object],object); if (actual != expected && ["union","sum"].includes(this.result.typeDefinitions[actual].kind)) base = this.projection(base,"checkedView",expected,-1,-1,id); }
       const baseType: number = this.result.functions[this.currentFunction].places[base].typeId;
       const mode: string = this.result.typeDefinitions[baseType].kind;
-      if (["ptr","constPtr","ref","constRef","readonly"].includes(mode)) base = this.projection(base,"deref",this.result.typeDefinitions[baseType].arguments[0],-1,-1,id);
+      if (["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(mode)) base = this.projection(base,"deref",this.result.typeDefinitions[baseType].arguments[0],-1,-1,id);
       const rawType: string = this.resolved(this.checked.files[this.module].types[id]);
       const typeId: number = this.typeId(this.optionalActive.includes(id) ? genericArguments(rawType)[0] : rawType,id);
       if (n.kind == NodeKind.IndexExpression) return this.projection(base,"index",typeId,this.expression(bindingChild(n,EdgeRole.Index)),-1,id);
@@ -428,7 +428,7 @@ export class IrLowering {
     this.implementation(this.valueType(value),typeId,id);
     const shape = this.result.typeDefinitions[typeId];
     if (shape.kind == "Optional" && (shape.arguments[0] == this.valueType(value) || this.result.typeDefinitions[this.valueType(value)].kind != "Optional")) return this.emit("some",typeId,[this.convert(value,shape.arguments[0],id)],-1,-1,"",id);
-    if (["ptr","constPtr"].includes(shape.kind) && shape.arguments[0] == this.valueType(value)) return this.emit("own",typeId,[value],-1,-1,"",id);
+    if (["ptr","constPtr","rc","constRc"].includes(shape.kind) && shape.arguments[0] == this.valueType(value)) return this.emit("own",typeId,[value],-1,-1,"",id);
     return this.emit("convert",typeId,[value],-1,-1,"",id);
   }
   decodeTemplatePart(raw: string): string { return decodeEscapes(raw); }
@@ -756,7 +756,7 @@ export class IrLowering {
       if (this.result.functions[callee].captureModes[at] == "value") for (let a: number = this.argumentSymbols.length-1; a >= 0; a = a-1) if (this.argumentSymbols[a] == symbol && argument < 0) argument = this.argumentValues[a];
       if (argument >= 0) { captures.push(this.convert(argument,typeId,source)); continue; }
       let p: number = this.place(symbol,source);
-      if (p >= 0 && this.result.functions[this.currentFunction].places[p].typeId != typeId) { const shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId]; if (["ptr","constPtr","ref","constRef","readonly"].includes(shape.kind) && shape.arguments[0] == typeId) p = this.projection(p,"deref",typeId,-1,-1,source); }
+      if (p >= 0 && this.result.functions[this.currentFunction].places[p].typeId != typeId) { const shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId]; if (["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(shape.kind) && shape.arguments[0] == typeId) p = this.projection(p,"deref",typeId,-1,-1,source); }
       captures.push(this.result.functions[callee].captureModes[at] == "reference" ? this.emit("address",this.typeId("ref<"+this.result.types[typeId]+">",source),[],p,-1,"",source) : this.emit("load",typeId,[],p,-1,"",source));
     }
     return this.emit("closure",this.typeId(signature,source),captures,-1,callee,"",source);

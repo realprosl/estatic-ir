@@ -11,7 +11,7 @@ import { IrProject } from "./model";
 // son escalares, referencias, funciones ni recursos. La verificación de la IR
 // rechaza cualquier lectura posterior de un place movido, así que un error aquí
 // no produce código incorrecto: se detecta como IR_INVALID.
-const fixedKinds: string[] = ["scalar","literal","ref","constRef","ptr","constPtr","readonly","function","enum","parameter","invalid","pending","Promise","iterator"];
+const fixedKinds: string[] = ["scalar","literal","ref","constRef","ptr","constPtr","readonly","rc","constRc","function","enum","parameter","invalid","pending","Promise","iterator"];
 
 export function moveLastUses(project: ref<IrProject>): void {
   for (let f: number = 0; f < project.functions.length; f = f+1) if (!project.functions[f].asynchronous) moveInFunction(project,f);

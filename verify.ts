@@ -47,7 +47,7 @@ export class IrVerifier {
       const p = f.places[place];
       if (p.kind == "deref" && p.base >= 0 && p.base < f.places.length) {
         const baseType: number = f.places[p.base].typeId;
-        if (this.typeId(baseType) && ["constRef","constPtr","readonly"].includes(this.project.typeDefinitions[baseType].kind)) return true;
+        if (this.typeId(baseType) && ["constRef","constPtr","readonly","constRc"].includes(this.project.typeDefinitions[baseType].kind)) return true;
       }
       place = p.base; remaining = remaining-1;
     }
@@ -109,7 +109,7 @@ export class IrVerifier {
     } else if (i.op == "endBorrow") {
       if (hasResult || i.typeId != -1 || i.operands.length != 0 || (i.lease) < 0 || i.lease >= f.leases.length) this.error(i.source,"EndBorrow incompatible");
     } else if (i.op == "own") {
-      if (!hasResult || i.operands.length != 1 || !this.value(f,i.operands[0]) || !["ptr","constPtr"].includes(this.project.typeDefinitions[i.typeId].kind) || this.project.typeDefinitions[i.typeId].arguments[0] != f.values[i.operands[0]]) this.error(i.source,"Transferencia a owner incompatible");
+      if (!hasResult || i.operands.length != 1 || !this.value(f,i.operands[0]) || !["ptr","constPtr","rc","constRc"].includes(this.project.typeDefinitions[i.typeId].kind) || this.project.typeDefinitions[i.typeId].arguments[0] != f.values[i.operands[0]]) this.error(i.source,"Transferencia a owner incompatible");
     } else if (i.op == "dropValue") {
       if (hasResult || i.typeId != -1 || i.operands.length != 1 || !this.value(f,i.operands[0]) || !this.project.typeDefinitions[f.values[i.operands[0]]].resource) this.error(i.source,"Drop de temporal incompatible");
     } else if (i.op == "none") {
@@ -184,7 +184,7 @@ export class IrVerifier {
         else { const parent: number = f.places[p.base].typeId; const shape = this.project.typeDefinitions[parent];
           if (p.kind == "field" && ((p.field) < 0 || p.field >= shape.fields.length || shape.fields[p.field] != p.typeId)) this.error(p.source,"Campo proyectado incompatible");
           else if (p.kind == "index" && ((p.index) < 0 || !this.value(f,p.index) || irElement(this.project,f,parent,p.index) != p.typeId)) this.error(p.source,"Índice proyectado incompatible");
-          else if (p.kind == "deref" && (!["ptr","constPtr","ref","constRef","readonly"].includes(shape.kind) || shape.arguments.length != 1 || shape.arguments[0] != p.typeId)) this.error(p.source,"Deref incompatible");
+          else if (p.kind == "deref" && (!["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(shape.kind) || shape.arguments.length != 1 || shape.arguments[0] != p.typeId)) this.error(p.source,"Deref incompatible");
           else if (p.kind == "checkedView" && !irAssignable(this.project,parent,p.typeId,0) && !irAssignable(this.project,p.typeId,parent,0)) this.error(p.source,"Vista de narrowing incompatible");
           else if (!["field","index","deref","checkedView"].includes(p.kind)) this.error(p.source,"Clase de place desconocida");
         }
