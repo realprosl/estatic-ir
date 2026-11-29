@@ -135,7 +135,7 @@ export class IrLowering {
         for (let at: number = 0; at < tokens.length && at < arguments.length; at = at+1) value = replaceType(value,tokens[at],arguments[at]);
         const fieldType: number = this.typeId(value,id); this.result.typeDefinitions[index].fields.push(fieldType); this.result.typeDefinitions[index].names.push(member.name);
       }
-    } else if (["Optional","Result","Map","Set","Promise","Generator","pack","variant","iterator","weak"].includes(genericBase(text))) { kind = genericBase(text); arguments = genericArguments(text); }
+    } else if (["Optional","Result","Map","Set","Promise","Generator","pack","variant","iterator","weak","WeakMap","WeakSet"].includes(genericBase(text))) { kind = genericBase(text); arguments = genericArguments(text); }
     else if (text.startsWith("@")) kind = "parameter";
     else {
       for (const symbol of this.binding.symbols) if (symbol.kind == "builtin-type" && symbol.name == text) kind = "runtime";
@@ -859,6 +859,9 @@ export class IrLowering {
   }
   classConstruct(id: number, typeId: number): number {
     const valueType: string = memoryValue(this.result.types[typeId]); const valueId: number = this.typeId(valueType,id); const nominal: number = canonicalSymbol(valueType);
+    // #239: new WeakRef(x) es la conversión de x a weak<T>; las colecciones débiles nacen vacías.
+    if (genericBase(valueType) == "weak") return this.expression(this.childOf(id,EdgeRole.Args));
+    if (["WeakMap","WeakSet"].includes(genericBase(valueType))) return this.runtime("weakcoll.construct",valueId,[],id,["runtime","opaque"]);
     if (bytesType(valueType)) {
       // #241: un buffer o typed array propio, o una vista (préstamo) materializada en un local oculto.
       const formals: string[] = functionParams(this.resolved(this.checked.files[this.module].signatures[id])); let actuals: number[] = []; let at: number = 0;
@@ -1169,7 +1172,7 @@ export class IrLowering {
         const actual: number = this.typeId(this.checked.files[this.module].types[receiver],receiver);
         // Read-only calls on collection places borrow them too: loading by value copies the whole Map/Set/array per call.
         // Strings también: this.text.charAt(i) copiaba el string entero en cada llamada.
-        const collection: boolean = ["Map","Set"].includes(genericBase(receiverType)) || receiverType.endsWith("[]") || receiverType == "string" || bytesType(receiverType);
+        const collection: boolean = ["Map","Set","WeakMap","WeakSet"].includes(genericBase(receiverType)) || receiverType.endsWith("[]") || receiverType == "string" || bytesType(receiverType);
         let borrowed: number = -1;
         if (!this.result.typeDefinitions[actual].resource && collection && this.purePlace(receiver)) {
           const element: number = this.typeId(receiverType,id); const p: number = this.unwrappedPlace(receiver,element);
@@ -1185,6 +1188,7 @@ export class IrLowering {
     if (mutatedPlace >= 0) { let ordered: number[] = [this.emit("address",this.typeId("ref<"+mutatedType+">",id),[],mutatedPlace,-1,"",id)]; for (const operand of operands) ordered.push(operand); operands = ordered; }
     this.mutatedPlace = mutatedPlace;
     const base: string = receiverType.startsWith("!") ? receiverType : genericBase(memoryValue(receiverType)) != "" ? genericBase(memoryValue(receiverType)) : receiverType.endsWith("[]") ? "array" : receiverType;
+    if (["WeakMap","WeakSet"].includes(base)) return this.runtime("weakcoll."+(name == "delete" ? "remove" : name),typeId,operands,id,effects);
     return this.runtime((bytesType(receiverType) ? "bytes" : base)+"."+name,typeId,operands,id,effects);
   }
   // #241: el receptor de una lectura de bytes se presta (constRef) si es un place; no se copia.
