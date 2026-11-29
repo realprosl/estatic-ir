@@ -217,6 +217,7 @@ export class IrLowering {
       if (["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(mode)) base = this.projection(base,"deref",this.result.typeDefinitions[baseType].arguments[0],-1,-1,id);
       const rawType: string = this.resolved(this.checked.files[this.module].types[id]);
       const typeId: number = this.typeId(this.optionalActive.includes(id) ? genericArguments(rawType)[0] : rawType,id);
+      if (n.kind == NodeKind.IndexExpression && this.restKey(id) != "") { const parentType: number = this.result.functions[this.currentFunction].places[base].typeId; let field: number = -1; for (let at: number = 0; at < this.result.typeDefinitions[parentType].names.length; at = at+1) if (this.result.typeDefinitions[parentType].names[at] == this.restKey(id)) field = at; return this.projection(base,"field",typeId,-1,field,id); }
       if (n.kind == NodeKind.IndexExpression) return this.projection(base,"index",typeId,this.expression(bindingChild(n,EdgeRole.Index)),-1,id);
       const name: string = n.get(AttributeKind.Member); const parentType: number = this.result.functions[this.currentFunction].places[base].typeId;
       let field: number = -1; for (let at: number = 0; at < this.result.typeDefinitions[parentType].names.length; at = at+1) if (this.result.typeDefinitions[parentType].names[at] == name) field = at;
@@ -263,6 +264,21 @@ export class IrLowering {
       // #233: los elementos opcionales que faltan al final de una tupla quedan vacíos.
       if (this.result.typeDefinitions[typeId].kind == "tuple") for (let at: number = position; at < this.result.typeDefinitions[typeId].arguments.length; at = at+1) { values.push(this.emit("none",this.result.typeDefinitions[typeId].arguments[at],[],-1,-1,"",id)); names.push("value"); }
       const result: number = this.emit("aggregate",typeId,values,-1,-1,"",id); this.setNames(names); return result;
+    }
+    // #232: las claves que no son campos fijos van al diccionario #resto.
+    let restAt: number = -1; for (let at: number = 0; at < this.result.typeDefinitions[typeId].names.length; at = at+1) if (this.result.typeDefinitions[typeId].names[at] == "#resto") restAt = at;
+    if (restAt >= 0) {
+      const mapId: number = this.result.typeDefinitions[typeId].fields[restAt]; const parts: string[] = genericArguments(this.result.types[mapId]); const entry: number = this.typeId("[" + parts[0] + "," + parts[1] + "]",id);
+      let entries: number[] = []; let entryNames: string[] = [];
+      for (const e of n.edges) if (e.role == EdgeRole.Properties) {
+        const name: string = this.attributeOf(e.node,AttributeKind.Key); let fixed: boolean = false; for (const field of this.result.typeDefinitions[typeId].names) if (field == name) fixed = true;
+        if (fixed) { names.push(name); let value: number = this.expression(this.childOf(e.node,EdgeRole.Value)); for (let field: number = 0; field < this.result.typeDefinitions[typeId].names.length; field = field+1) if (this.result.typeDefinitions[typeId].names[field] == name) value = this.convert(value,this.result.typeDefinitions[typeId].fields[field],e.node); values.push(value); continue; }
+        const key: number = this.emit("constant",this.typeId("string",id),[],-1,-1,name,e.node); const value: number = this.convert(this.expression(this.childOf(e.node,EdgeRole.Value)),this.typeId(parts[1],id),id);
+        entries.push(this.emit("aggregate",entry,[key,value],-1,-1,"",e.node)); this.setNames(["value","value"]); entryNames.push("value");
+      }
+      const list: number = this.emit("aggregate",this.typeId("[" + parts[0] + "," + parts[1] + "][]",id),entries,-1,-1,"",id); this.setNames(entryNames);
+      values.push(this.emit("collection",mapId,[list],-1,-1,"",id)); names.push("#resto");
+      const built: number = this.emit("record",typeId,values,-1,-1,this.result.typeDefinitions[typeId].tag,id); this.setNames(names); return built;
     }
     for (const e of n.edges) if (e.role == EdgeRole.Properties) { const name: string = this.attributeOf(e.node,AttributeKind.Key); names.push(name); let value: number = this.expression(this.childOf(e.node,EdgeRole.Value)); for (let field: number = 0; field < this.result.typeDefinitions[typeId].names.length; field = field+1) if (this.result.typeDefinitions[typeId].names[field] == name) value = this.convert(value,this.result.typeDefinitions[typeId].fields[field],e.node); values.push(value); }
     const result: number = this.emit(this.result.typeDefinitions[typeId].kind == "variant" ? "variant" : "record",typeId,values,-1,-1,this.result.typeDefinitions[typeId].tag,id); this.setNames(names); return result;
@@ -598,6 +614,7 @@ export class IrLowering {
     if (kind == NodeKind.NewExpression) return this.classConstruct(id,typeId);
     if (kind == NodeKind.MemberCallExpression && this.chainCall(id)) { const p: number = this.chainedPlace(id); return p < 0 ? -1 : this.emit("load",this.result.functions[this.currentFunction].places[p].typeId,[],p,-1,"",id); }
     if (kind == NodeKind.MemberCallExpression) return this.methodCall(id,typeId);
+    if (kind == NodeKind.IndexExpression && this.restIndex(id)) { const map: number = this.restPlace(bindingChild(n,EdgeRole.Object),id); return this.runtime("Map.get",typeId,[this.emit("borrow",this.typeId("constRef<"+this.result.types[this.result.functions[this.currentFunction].places[map].typeId]+">",id),[],map,-1,"constRef",id),this.expression(bindingChild(n,EdgeRole.Index))],id,["runtime"]); }
     if (kind == NodeKind.IndexExpression && this.mapIndex(id)) return this.runtime("Map.get",typeId,[this.mapReceiver(bindingChild(n,EdgeRole.Object),id),this.expression(bindingChild(n,EdgeRole.Index))],id,["runtime"]);
     if (kind == NodeKind.IndexExpression) return this.emit("load",typeId,[],this.rootPlace(id),-1,"",id);
     if (kind == NodeKind.MemberExpression) return this.memberValue(id,typeId);
@@ -662,8 +679,36 @@ export class IrLowering {
     }
     return this.expression(object);
   }
+  // #232: el campo oculto #resto (un Map) de una interfaz con index signature, o -1.
+  restFieldOf(object: number): number {
+    const typeId: number = this.typeId(memoryValue(this.resolved(this.checked.files[this.module].types[object])),object); const shape = this.result.typeDefinitions[typeId];
+    if (shape.kind != "record" && shape.kind != "interface") return -1;
+    for (let at: number = 0; at < shape.names.length; at = at+1) if (shape.names[at] == "#resto") return at;
+    return -1;
+  }
+  // o["campo"] con campo fijo: el nombre del campo; si no, "".
+  restKey(id: number): string {
+    if (this.kindOf(id) != NodeKind.IndexExpression || this.restFieldOf(this.childOf(id,EdgeRole.Object)) < 0) return "";
+    const index = this.node(this.childOf(id,EdgeRole.Index)); if (index.kind != NodeKind.LiteralExpression || index.get(AttributeKind.LiteralType) != "string") return "";
+    const typeId: number = this.typeId(memoryValue(this.resolved(this.checked.files[this.module].types[this.childOf(id,EdgeRole.Object)])),id); const shape = this.result.typeDefinitions[typeId];
+    for (const name of shape.names) if (name == index.get(AttributeKind.Value) && name != "#resto") return name;
+    return "";
+  }
+  restIndex(id: number): boolean { return this.kindOf(id) == NodeKind.IndexExpression && this.restFieldOf(this.childOf(id,EdgeRole.Object)) >= 0 && this.restKey(id) == ""; }
+  restPlace(object: number, id: number): number {
+    let p: number = this.rootPlace(object); let count: number = 0;
+    while (p >= 0 && count < 8 && ["ref","constRef","ptr","constPtr","readonly","rc","constRc"].includes(this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId].kind)) { const shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId]; p = this.projection(p,"deref",shape.arguments[0],-1,-1,id); count = count+1; }
+    const shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId]; const field: number = this.restFieldOf(object);
+    return this.projection(p,"field",shape.fields[field],-1,field,id);
+  }
   assignmentPlace(id: number): number {
     const n = this.node(id); const target: number = bindingChild(n,EdgeRole.Target);
+    if (this.restIndex(target)) {
+      const map: number = this.restPlace(this.childOf(target,EdgeRole.Object),id); const mapType: string = this.result.types[this.result.functions[this.currentFunction].places[map].typeId];
+      const key: number = this.expression(this.childOf(target,EdgeRole.Index));
+      const value: number = this.convert(this.readValue(this.expression(bindingChild(n,EdgeRole.Value)),id),this.typeId(genericArguments(mapType)[1],id),id);
+      this.runtime("Map.set",this.typeId("void",id),[this.emit("address",this.typeId("ref<"+mapType+">",id),[],map,-1,"",id),key,value],id,["runtime","mutate"]); return map;
+    }
     if (this.mapIndex(target)) {
       const object: number = this.childOf(target,EdgeRole.Object); const mapType: string = memoryValue(this.resolved(this.checked.files[this.module].types[object]));
       const key: number = this.expression(this.childOf(target,EdgeRole.Index));
