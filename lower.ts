@@ -2,7 +2,7 @@ import {profileBegin,profileEnd} from "../analysis/index";
 import { IrDispatch, IrCleanupScope, IrRuntimeContract, IrType, IrSource, IrPlace, IrInstruction, IrBlock, IrFunction, IrModule, IrIssue, IrProject, IrAnnotation } from "./model";
 import { ModuleGraph } from "../modules/index";
 import { BindingResult, bindingChild } from "../binder/index";
-import { bytesType, typedArrayElement, CheckResult, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
+import { tupleRest, bytesType, typedArrayElement, CheckResult, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
 import { AstNode, NodeKind, EdgeRole, AttributeKind, nodeKindName, operatorMethodNames } from "../parser/index";
 import { irNumericWidth, irNumericKind, irNumericSigned } from "./type-traits";
 import { finishBorrows } from "./borrows";
@@ -106,7 +106,11 @@ export class IrLowering {
     else if (functionClose(text) >= 0) { kind = "function"; arguments = functionParams(text); arguments.push(functionReturn(text)); }
     else if (text.endsWith("[]")) { kind = "array"; arguments.push(semanticElement(text)); }
     else if (fixedArraySize(text) >= 0) { kind = "fixedArray"; arguments.push(fixedArrayElement(text)); this.result.typeDefinitions[index].length = fixedArraySize(text); }
-    else if (semanticTuple(text)) { kind = "tuple"; arguments = splitTypes(text.slice(1,text.length-1),","); }
+    else if (semanticTuple(text)) {
+      // #233: [A, ...T[]] es la tupla (A, T[]): la cola es su último componente (tag "rest").
+      kind = "tuple"; arguments = splitTypes(text.slice(1,text.length-1),",");
+      if (tupleRest(text) != "") { const last: string = arguments[arguments.length-1].trim(); arguments[arguments.length-1] = last.slice(3,last.length); this.result.typeDefinitions[index].tag = "rest"; }
+    }
     else if (splitTypes(text,"|").length > 1) { kind = "sum"; arguments = splitTypes(text,"|"); }
     else if (splitTypes(text,"&").length > 1) { kind = "intersection"; arguments = splitTypes(text,"&"); }
     else if (genericBase(text) == "variant") { kind = "variant"; this.variantShape(index,text,id); }
@@ -217,6 +221,14 @@ export class IrLowering {
       if (["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(mode)) base = this.projection(base,"deref",this.result.typeDefinitions[baseType].arguments[0],-1,-1,id);
       const rawType: string = this.resolved(this.checked.files[this.module].types[id]);
       const typeId: number = this.typeId(this.optionalActive.includes(id) ? genericArguments(rawType)[0] : rawType,id);
+      // #233: t[i] en una tupla con resto: un componente fijo o un elemento de la cola.
+      const holder = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[base].typeId];
+      if (n.kind == NodeKind.IndexExpression && holder.kind == "tuple" && holder.tag == "rest") {
+        const at: number = nativeNumericLiteral(this.attributeOf(bindingChild(n,EdgeRole.Index),AttributeKind.Raw)).value; const fixedCount: number = holder.arguments.length - 1;
+        if (at < fixedCount) return this.projection(base,"index",typeId,this.emit("constant",this.typeId("number",id),[],-1,-1,numberToString(at),id),-1,id);
+        const tail: number = this.projection(base,"index",holder.arguments[fixedCount],this.emit("constant",this.typeId("number",id),[],-1,-1,numberToString(fixedCount),id),-1,id);
+        return this.projection(tail,"index",typeId,this.emit("constant",this.typeId("number",id),[],-1,-1,numberToString(at - fixedCount),id),-1,id);
+      }
       if (n.kind == NodeKind.IndexExpression && this.restKey(id) != "") { const parentType: number = this.result.functions[this.currentFunction].places[base].typeId; let field: number = -1; for (let at: number = 0; at < this.result.typeDefinitions[parentType].names.length; at = at+1) if (this.result.typeDefinitions[parentType].names[at] == this.restKey(id)) field = at; return this.projection(base,"field",typeId,-1,field,id); }
       if (n.kind == NodeKind.IndexExpression) return this.projection(base,"index",typeId,this.expression(bindingChild(n,EdgeRole.Index)),-1,id);
       const name: string = n.get(AttributeKind.Member); const parentType: number = this.result.functions[this.currentFunction].places[base].typeId;
@@ -257,6 +269,18 @@ export class IrLowering {
       }
       const entries: number = this.emit("aggregate",this.typeId("[" + parts[0] + "," + parts[1] + "][]",id),values,-1,-1,"",id); this.setNames(names);
       return this.emit("collection",typeId,[entries],-1,-1,"",id);
+    }
+    if (n.kind == NodeKind.ArrayLiteralExpression && this.result.typeDefinitions[typeId].kind == "tuple" && this.result.typeDefinitions[typeId].tag == "rest") {
+      // #233: los primeros elementos son los fijos; el resto forma el array de la cola.
+      const shape = this.result.typeDefinitions[typeId]; const fixedCount: number = shape.arguments.length - 1; const tailType: number = shape.arguments[fixedCount];
+      let tail: number[] = []; let tailNames: string[] = []; let position: number = 0;
+      for (const e of n.edges) if (e.role == EdgeRole.Elements) {
+        if (position < fixedCount) { values.push(this.convert(this.expression(e.node),shape.arguments[position],e.node)); names.push("value"); }
+        else { tail.push(this.convert(this.expression(e.node),this.result.typeDefinitions[tailType].arguments[0],e.node)); tailNames.push("value"); }
+        position = position + 1;
+      }
+      values.push(this.emit("aggregate",tailType,tail,-1,-1,"",id)); this.setNames(tailNames); names.push("value");
+      const built: number = this.emit("aggregate",typeId,values,-1,-1,"",id); this.setNames(names); return built;
     }
     if (n.kind == NodeKind.ArrayLiteralExpression) {
       let position: number = 0;
@@ -1270,6 +1294,14 @@ export class IrLowering {
     const valueReceiver: string = memoryValue(receiver);
     if (bytesType(valueReceiver) && (name == "byteLength" || name == "length")) return this.runtime("bytes."+name,typeId,[this.bytesReceiver(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
     if (valueReceiver == "symbol" && name == "description") return this.runtime("symbol.description",typeId,[this.expression(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
+    // #233: t.length de una tupla con resto: los fijos más la longitud de la cola.
+    if (name == "length" && tupleRest(valueReceiver) != "") {
+      const tupleType: number = this.typeId(valueReceiver,id); const shape = this.result.typeDefinitions[tupleType]; const fixedCount: number = shape.arguments.length - 1;
+      const p: number = this.unwrappedPlace(bindingChild(n,EdgeRole.Object),tupleType);
+      const tail: number = this.projection(p,"index",shape.arguments[fixedCount],this.emit("constant",this.typeId("number",id),[],-1,-1,numberToString(fixedCount),id),-1,id);
+      const size: number = this.emit("property",typeId,[this.emit("borrow",this.typeId("constRef<"+this.result.types[shape.arguments[fixedCount]]+">",id),[],tail,-1,"constRef",id)],-1,-1,"length",id);
+      return this.emit("binary",typeId,[size,this.emit("constant",typeId,[],-1,-1,numberToString(fixedCount),id)],-1,-1,"+",id);
+    }
     if (["length","size","kind","ok"].includes(name) && (valueReceiver == "string" || valueReceiver.endsWith("[]") || fixedArraySize(valueReceiver) >= 0 || semanticTuple(valueReceiver) || ["Map","Set","Optional","Result"].includes(genericBase(valueReceiver)))) { const input: number = bindingChild(n,EdgeRole.Object); const actual: number = this.typeId(this.checked.files[this.module].types[input],input); let value: number = -1;
       // #289: si el receptor es un place se lee prestado (sin copiar el array o el string).
       if (this.result.typeDefinitions[actual].resource || (this.purePlace(input) && (["array","Map","Set"].includes(this.result.typeDefinitions[actual].kind) || this.result.types[actual] == "string"))) value = this.emit("borrow",this.typeId("constRef<"+this.result.types[actual]+">",id),[],this.rootPlace(input),-1,"constRef",id); else value = this.expression(input); return this.emit("property",typeId,[value],-1,-1,name,id); }
