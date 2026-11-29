@@ -134,7 +134,7 @@ export class IrLowering {
         for (let at: number = 0; at < tokens.length && at < arguments.length; at = at+1) value = replaceType(value,tokens[at],arguments[at]);
         const fieldType: number = this.typeId(value,id); this.result.typeDefinitions[index].fields.push(fieldType); this.result.typeDefinitions[index].names.push(member.name);
       }
-    } else if (["Optional","Result","Map","Set","Promise","pack","variant","iterator"].includes(genericBase(text))) { kind = genericBase(text); arguments = genericArguments(text); }
+    } else if (["Optional","Result","Map","Set","Promise","Generator","pack","variant","iterator"].includes(genericBase(text))) { kind = genericBase(text); arguments = genericArguments(text); }
     else if (text.startsWith("@")) kind = "parameter";
     else {
       for (const symbol of this.binding.symbols) if (symbol.kind == "builtin-type" && symbol.name == text) kind = "runtime";
@@ -607,6 +607,11 @@ export class IrLowering {
     if (kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "typeof") {
       const result: number = this.emit("typeTag",typeId,[],-1,-1,"",id); const operand: number = bindingChild(n,EdgeRole.Operand); this.result.functions[this.currentFunction].blocks[this.block].instructions[this.result.functions[this.currentFunction].blocks[this.block].instructions.length-1].signature = this.typeId(this.checked.files[this.module].types[operand],operand); return result;
     }
+    // #240: yield v en un function*: entrega v (convertido al T de Generator<T>) y se suspende.
+    if (kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "yield") {
+      const returns: number = this.result.functions[this.currentFunction].returns; const element: number = this.result.typeDefinitions[returns].arguments[0];
+      this.emit("yield",this.typeId("void",id),[this.convert(this.readValue(this.expression(bindingChild(n,EdgeRole.Operand)),id),element,id)],-1,-1,"",id); return -1;
+    }
     if (kind == NodeKind.UnaryExpression) return this.emit("unary",typeId,[this.readValue(this.expression(bindingChild(n,EdgeRole.Operand)),id)],-1,-1,n.get(AttributeKind.Operator),id);
     if (kind == NodeKind.UpdateExpression) return this.update(id,typeId);
     if (kind == NodeKind.TernaryExpression) return this.conditional(id,bindingChild(n,EdgeRole.Condition),bindingChild(n,EdgeRole.ThenBranch),bindingChild(n,EdgeRole.ElseBranch),typeId,"");
@@ -730,6 +735,8 @@ export class IrLowering {
     this.result.functions[index].returns = this.typeId(functionReturn(signature) == "never" ? "void" : functionReturn(signature),id); this.result.functions[index].bodyReturns = this.result.functions[index].returns;
     this.result.functions[index].asynchronous = n.get(AttributeKind.Async) == "true" || n.get(AttributeKind.IsAsync) == "true";
     if (this.result.functions[index].asynchronous && genericBase(functionReturn(signature)) == "Promise") this.result.functions[index].bodyReturns = this.typeId(genericArguments(functionReturn(signature))[0],id);
+    // #240: un function* devuelve Generator<T>; su cuerpo termina sin valor.
+    if (n.get(AttributeKind.Generator) == "true") { this.result.functions[index].generator = true; this.result.functions[index].bodyReturns = this.typeId("void",id); }
     for (let p: number = 0; p < functionParams(signature).length; p = p+1) { let parameter: string = functionParams(signature)[p]; if (parameter.startsWith("...")) parameter = parameter.slice(3,parameter.length); { const pendingPush = this.typeId(parameter,id); this.result.functions[index].parameterTypes.push(pendingPush); } }
     if (receiver != "") { this.result.functions[index].receiverType = this.typeId(receiverText,id); this.result.functions[index].parameterTypes = [this.result.functions[index].receiverType].concat(this.result.functions[index].parameterTypes); }
     for (const capture of this.checked.captures) if (capture.module == owner && capture.closure == id && !this.globalSymbols.includes(capture.symbol)) {

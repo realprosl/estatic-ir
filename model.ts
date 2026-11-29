@@ -35,9 +35,11 @@ export class IrFunction {
   receiverType: number;
   signature: string; substitutionFrom: string[]; substitutionTo: string[];
   captureSymbols: string[]; captureTypes: number[]; captureModes: string[]; asynchronous: boolean; bodyReturns: number;
+  // #240: function* (corutina que hace yield; devuelve Generator<T>).
+  generator: boolean;
   name: string; symbolId: string; returns: number; parameterTypes: number[]; places: IrPlace[]; values: number[]; blocks: IrBlock[]; source: IrSource;
   constructor(name: string, symbolId: string, returns: number, source: IrSource) {
-    this.effectContracts = []; this.frameValues = []; this.framePlaces = []; this.leases = []; this.receiverType = -1; this.signature = ""; this.substitutionFrom = []; this.substitutionTo = []; this.captureSymbols = []; this.captureTypes = []; this.captureModes = []; this.asynchronous = false; this.bodyReturns = returns;
+    this.effectContracts = []; this.frameValues = []; this.framePlaces = []; this.leases = []; this.receiverType = -1; this.signature = ""; this.substitutionFrom = []; this.substitutionTo = []; this.captureSymbols = []; this.captureTypes = []; this.captureModes = []; this.asynchronous = false; this.generator = false; this.bodyReturns = returns;
     this.name = name; this.symbolId = symbolId; this.returns = returns; this.parameterTypes = []; this.places = []; this.values = []; this.blocks = []; this.source = source;
   }
 }
