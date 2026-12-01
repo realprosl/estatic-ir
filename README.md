@@ -13,11 +13,8 @@ node --experimental-strip-types compiler/ir/audit.ts
 La salida JSON es determinista. El código de salida es 0 para un proyecto
 verificado, 1 para diagnósticos y 2 para argumentos incorrectos. Un proyecto
 fallido puede contener IR parcial: **un consumidor debe exigir `success: true`**.
-El backend C++20 nativo de `src/codegen/ir/native/` y la referencia TypeScript
-de `src/codegen/ir/` consumen este formato y reutiliza el
-runtime del compilador existente. El [CLI general](../CLI.md) conecta todas las etapas;
-la entrada de backend sigue disponible en `compiler/ir/cpp.ts`;
-el CLI histórico de `src/` conserva su pipeline. Véase
+El backend C++20 de `compiler/backend/cpp/` consume este formato. El
+[CLI general](../CLI.md) conecta todas las etapas. Véase
 [CPP.md](./CPP.md) para cobertura, capacidades rechazadas y validación.
 
 ## Modelo

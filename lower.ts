@@ -871,6 +871,8 @@ export class IrLowering {
       const item = this.binding.symbols[symbol]; const selected: number = this.checked.files[this.module].selected[id];
       return this.closureValue(item.module,selected >= 0 ? selected : item.node,this.result.types[typeId],id);
     }
+    // El global console usado como valor (const salida = console).
+    if (symbol >= 0 && this.binding.symbols[symbol].module < 0 && this.binding.symbols[symbol].name == "console") return this.runtime("builtin.console",typeId,[],id,["runtime","read"]);
     let p: number = this.place(symbol,id);
     if (p >= 0 && this.result.functions[this.currentFunction].places[p].typeId != typeId && this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId].kind == "ref") p = this.projection(p,"deref",typeId,-1,-1,id);
     // Un T | undefined ya comprobado (x != undefined) se lee como T.
@@ -1277,6 +1279,9 @@ export class IrLowering {
         // #195: el préstamo mutable del receptor se toma después de evaluar los
         // argumentos (this.lista.push(this.metodoQueMuta()) no choca).
         mutatedPlace = this.unwrappedPlace(receiver,this.typeId(receiverType,id)); mutatedType = receiverType; effects.push("mutate");
+      } else if (receiverType == "Console") {
+        // console no tiene estado: el receptor se evalúa, pero no es un argumento.
+        this.expression(receiver);
       } else {
         const actual: number = this.typeId(this.checked.files[this.module].types[receiver],receiver);
         // Read-only calls on collection places borrow them too: loading by value copies the whole Map/Set/array per call.
@@ -1631,7 +1636,7 @@ export class IrLowering {
         else if (body >= 0) this.statement(body);
         else if (this.kindOf(id) == NodeKind.FunctionDeclaration) {
           let native: boolean = false;
-          for (const edge of this.node(id).edges) if (edge.role == EdgeRole.Decorators && this.attributeOf(edge.node,AttributeKind.Name) == "cpp_native") native = true;
+          for (const edge of this.node(id).edges) if (edge.role == EdgeRole.Decorators && ["cpp_native","cpp_name"].includes(this.attributeOf(edge.node,AttributeKind.Name))) native = true;
           if (!native) this.fail(id,"Declaración de función sin cuerpo y sin @cpp_native");
         }
       } else this.statement(id);

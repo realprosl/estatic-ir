@@ -6,8 +6,8 @@ import {spawnSync} from 'node:child_process';
 import {buildNativeCompiler} from '../build/native-compiler.ts';
 import {buildIrFrontend,nativeIr,buildIrCpp} from './cpp.ts';
 import {root} from '../root.ts';
-import type {IrProject} from '../../src/codegen/ir/model.ts';
-const compiler=process.env.ESTATIC_NATIVE_COMPILER??buildNativeCompiler();
+import type {IrProject} from './project.ts';
+const compiler=await buildNativeCompiler();
 const directory=mkdtempSync(join(root,'build-native-annotations-test-'));
 let frontend:string;
 before(async()=>{frontend=process.env.ESTATIC_IR_BINARY??await buildIrFrontend();});
@@ -86,18 +86,16 @@ test('native @link: argumentos de enlazado solo de los módulos del programa (#2
  for(const value of ['','a b','../m','a/b']){const q=structuredClone(p);q.annotations!.find(a=>a.name==='link')!.arguments=[value];rejected(q,/@link/);}
 });
 test('native @link enlaza la librería al construir con etsc (#215)',()=>{
- // El driver C++ heredado necesita el frontend; etsc (stage 2) lo lleva dentro.
- const driver=process.env.ESTATIC_NATIVE_COMPILER?[]:['--frontend',frontend];
  const lib=join(directory,'cbrt.ets');writeFileSync(lib,'@link("m")\n@cpp_native("std::cbrt") export function cbrt(x:number):number;\n');
  const entry=join(directory,'main.ets');const cpp=join(directory,'linked.cpp'),bin=join(directory,'linked');
  writeFileSync(entry,'import {cbrt} from "./cbrt";print(cbrt(8));');
- let r=spawnSync(compiler,[...driver,entry,'-o',cpp,'--binary',bin,'--run'],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'2\n');
+ let r=spawnSync(compiler,[entry,'-o',cpp,'--binary',bin,'--run'],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.equal(r.status,0,r.stderr);assert.equal(r.stdout,'2\n');
  writeFileSync(lib,'@link("estatic_no_existe")\n@cpp_native("std::cbrt") export function cbrt(x:number):number;\n');
- r=spawnSync(compiler,[...driver,entry,'-o',cpp,'--binary',bin,'--build'],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.notEqual(r.status,0);assert.match(r.stdout+r.stderr,/estatic_no_existe/);
+ r=spawnSync(compiler,[entry,'-o',cpp,'--binary',bin,'--build'],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.notEqual(r.status,0);assert.match(r.stdout+r.stderr,/estatic_no_existe/);
 });
-// #215 tandas 2 y 3: sección "native" de una librería. Solo etsc (stage 2) lee
-// las dependencias del estatic.config.json; el driver C++ heredado no.
-test('librería con código nativo: sources a .a cacheado, includeDirs, linkLibraries y build (#215)',{skip:!process.env.ESTATIC_NATIVE_COMPILER},()=>{
+// #215 tandas 2 y 3: sección "native" de una librería. etsc lee las
+// dependencias del estatic.config.json.
+test('librería con código nativo: sources a .a cacheado, includeDirs, linkLibraries y build (#215)',()=>{
  const project=mkdtempSync(join(directory,'native-dep-'));const lib=join(project,'lib');
  for(const dir of ['native/include','app'])mkdirSync(join(lib,dir),{recursive:true});
  writeFileSync(join(lib,'native/include/cubo.h'),'#pragma once\n#ifdef __cplusplus\nextern "C" {\n#endif\ndouble cubo(double x);\ndouble extra(double x);\n#ifdef __cplusplus\n}\n#endif\n');
@@ -120,7 +118,7 @@ test('librería con código nativo: sources a .a cacheado, includeDirs, linkLibr
  r=spawnSync(compiler,['run','--config',config],{cwd:project,encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.notEqual(r.status,0);assert.match(r.stdout+r.stderr,/No se pudo compilar .*cubo\.c/);
 });
 // #215 tanda 4: bindings de la distribución en runtime/bindings/<nombre>/.
-test('binding de la distribución: estatic:zlib compila su .a una vez y solo enlaza -lz si se importa (#215)',{skip:!process.env.ESTATIC_NATIVE_COMPILER},()=>{
+test('binding de la distribución: estatic:zlib compila su .a una vez y solo enlaza -lz si se importa (#215)',()=>{
  const work=mkdtempSync(join(directory,'binding-'));const binding=join(root,'runtime/bindings/zlib');rmSync(join(binding,'.estatic-build'),{recursive:true,force:true});
  const build=(source:string)=>{const entry=join(work,'main.ets');writeFileSync(entry,source);const r=spawnSync(compiler,[entry,'-o',join(work,'main.cpp'),'--binary',join(work,'main'),'--build','--verbose','--no-progress'],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root,ESTC_OBJECT_CACHE:join(work,'objects')}});assert.equal(r.status,0,r.stdout+r.stderr);return r.stdout+r.stderr;};
  const program='import { crc32, adler32, deflate, inflate } from "estatic:zlib";\nconst text: string = "hola hola hola hola hola hola";\nconst packed: string = deflate(text, 9);\nprint(crc32("123456789"));\nprint(adler32("Wikipedia"));\nprint(packed.length < text.length);\nprint(inflate(packed, text.length) == text);\n';
@@ -134,7 +132,7 @@ test('binding de la distribución: estatic:zlib compila su .a una vez y solo enl
  const prepared=spawnSync(compiler,['--prepare-bindings'],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.equal(prepared.status,0,prepared.stderr);assert.match(prepared.stdout,/^binding zlib: .*libzlib\.a$/m);
 });
 // #361: -O0 por defecto (compila antes); --release añade compiler.releaseFlags (o -O2).
-test('etsc --release optimiza y sin él compila con -O0 (#361)',{skip:!process.env.ESTATIC_NATIVE_COMPILER},()=>{
+test('etsc --release optimiza y sin él compila con -O0 (#361)',()=>{
  const entry=join(directory,'release.ets');writeFileSync(entry,'print(6*7);\n');
  const build=(extra:string[])=>{const r=spawnSync(compiler,[entry,'-o',join(directory,'release.cpp'),'--binary',join(directory,'release'),'--build','--verbose','--unity',...extra],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root,ESTC_OBJECT_CACHE:join(directory,'objects-release')}});assert.equal(r.status,0,r.stderr);return r.stdout+r.stderr;};
  assert.doesNotMatch(build([]),/ -O2\b/);

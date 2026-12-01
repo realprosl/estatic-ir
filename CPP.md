@@ -1,22 +1,16 @@
 # C++20 desde `ets-ir-2`
 
-El emisor `src/codegen/ir/cpp-generator.ts` consume exclusivamente el IR nativo
-verificado. No reconstruye un AST ni llama al codegen histórico para traducir
-el programa. El adaptador Node construye/invoca el lowering ETS y gestiona E/S.
-La referencia TypeScript se mantiene para bootstrap y pruebas; la implementación
-nativa de `src/codegen/ir/native/` está integrada en `estc` y no ejecuta Node.
-El frontend es ETS compilado y el backend/driver C++20; no se anuncia que todo
-el compilador esté escrito en ETS.
+El emisor `compiler/backend/cpp/generator.ts` consume exclusivamente el IR nativo
+verificado y no reconstruye un AST. Va dentro de `etsc`, que no ejecuta Node.
 
 ```sh
-npm run bootstrap:ir:cpp -- examples/hello.ts -o build/hello-ir.cpp --run
-npm run bootstrap:ir:cpp -- examples/async-await.ts --build --binary build/async-ir
+etsc run examples/hello.ts -o build/hello-ir.cpp
 # Entrada alternativa: JSON de un productor nativo de confianza ya verificado.
-npm run bootstrap:ir:cpp -- --from-ir build/project.ir.json -o build/app-ir.cpp
+etsc --from-ir build/project.ir.json -o build/app-ir.cpp
 npm run test:bootstrap:ir:cpp
 ```
 
-También se instala `etsc-ir-cpp`. `--cxx` selecciona el compilador y `--help`
+`--cxx` selecciona el compilador y `--help`
 documenta los argumentos. Una capacidad no implementada produce
 `IR_CPP_UNSUPPORTED`, con archivo/offset cuando hay procedencia. El emisor
 termina antes de escribir el resultado; no deja C++ parcial al fallar.
@@ -137,13 +131,7 @@ seleccionan. No se instalan paquetes del sistema implícitamente.
 
 Las pruebas generan IR nativo, emiten C++, compilan y ejecutan el binario,
 comparando stdout. Comprueban determinismo, callbacks, parámetros prestados,
-slots booleanos, owners, async, módulos y rechazos. El audit separado permite
-medir todo el corpus sin ejecutar servidores ni red:
-
-```sh
-node --experimental-strip-types compiler/ir/audit-cpp.ts --compile
-```
-
+slots booleanos, owners, async, módulos y rechazos.
 La prueba de ASan/UBSan activa LeakSanitizer normalmente. En entornos sin `/proc`
 o con ptrace puede repetirse con `ESTATIC_TEST_DISABLE_LSAN=1`: esto desactiva
 sólo el comprobador de fugas dentro de ese binario de pruebas. No modifica el

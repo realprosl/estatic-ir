@@ -6,26 +6,28 @@ import { spawnSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { buildLoader, root } from "../modules/build.ts";
-import { nativeIr, buildIrCpp as referenceBuild } from "./cpp.ts";
-import { generateCppFromIr as referenceCpp, IrCppGenerator } from "../../src/codegen/ir/cpp-generator.ts";
-import { IrCodegenError } from "../../src/codegen/ir/model.ts";
-const nativeProjects=new WeakMap<object,Parameters<typeof referenceCpp>[0]>();
-function generateCppFromIr(project:Parameters<typeof referenceCpp>[0]):ReturnType<typeof referenceCpp>{
- let result:ReturnType<typeof referenceCpp>;
- if(!process.env.ESTATIC_NATIVE_CODEGEN)result=referenceCpp(project);
- else {const p=spawnSync(process.env.ESTATIC_NATIVE_CODEGEN,["--codegen-json"],{input:JSON.stringify(project),encoding:"utf8",maxBuffer:64*1024*1024});if(p.error)throw p.error;if(p.status!==0)throw new Error(p.stderr);result=JSON.parse(p.stdout);}
- nativeProjects.set(result,project);return result;
+import { nativeIr } from "./cpp.ts";
+import { buildNativeCompiler } from "../build/native-compiler.ts";
+import type { IrCppResult, IrProject } from "./project.ts";
+// El generador y el driver son los del compilador ETS de este checkout (o los de
+// ESTATIC_NATIVE_CODEGEN / ESTATIC_NATIVE_BUILD, p. ej. la generación 2).
+let codegen=process.env.ESTATIC_NATIVE_CODEGEN??"",builder=process.env.ESTATIC_NATIVE_BUILD??"";
+const projects=new WeakMap<object,IrProject>();
+function generateCppFromIr(project:IrProject):IrCppResult{
+ const p=spawnSync(codegen,["--codegen-json"],{input:JSON.stringify(project),encoding:"utf8",maxBuffer:64*1024*1024});if(p.error)throw p.error;if(p.status!==0)throw new Error(p.stderr);
+ const result:IrCppResult=JSON.parse(p.stdout);projects.set(result,project);return result;
 }
-function buildIrCpp(result:ReturnType<typeof referenceCpp>,cpp:string,binary:string,cxx?:string,flags:string[]=[]):void{
- if(!process.env.ESTATIC_NATIVE_BUILD){referenceBuild(result,cpp,binary,cxx,flags);return;}
- const project=nativeProjects.get(result);assert(project);const jsonFile=cpp+".json";writeFileSync(jsonFile,JSON.stringify(project));
+function buildIrCpp(result:IrCppResult,cpp:string,binary:string,cxx?:string,flags:string[]=[]):void{
+ const project=projects.get(result);assert(project);const jsonFile=cpp+".json";writeFileSync(jsonFile,JSON.stringify(project));
  const args=["--from-ir",jsonFile,"-o",cpp,"--binary",binary,"--build"];if(cxx)args.push("--cxx",cxx);for(const flag of flags)args.push("--cxx-flag",flag);
  if(flags.some(flag=>flag.includes("sanitize"))&&process.env.ESTATIC_TEST_DISABLE_LSAN==="1"){const header=cpp+".lsan.hpp";writeFileSync(header,'extern "C" int __lsan_is_turned_off(){return 1;}\n');args.push("--cxx-flag","-include","--cxx-flag",header);}
- const p=spawnSync(process.env.ESTATIC_NATIVE_BUILD,args,{encoding:"utf8",timeout:180000,env:{...process.env,ESTC_ROOT:root}});assert.ifError(p.error);assert.equal(p.status,0,p.stderr);
- // Sanitizer test's environment exception remains test-only.
+ const p=spawnSync(builder,args,{encoding:"utf8",timeout:180000,env:{...process.env,ESTC_ROOT:root}});assert.ifError(p.error);assert.equal(p.status,0,p.stderr);
 }
 const directory=mkdtempSync(join(root,"build-ir-cpp-test-"));let lower:string;
-before(async()=>{lower=process.env.ESTATIC_IR_BINARY??await buildLoader(join(directory,"lower"),"compiler/ir/demo.ts",true);});
+before(async()=>{
+ if(codegen===""||builder===""){const compiler=await buildNativeCompiler();codegen=codegen||compiler;builder=builder||compiler;}
+ lower=process.env.ESTATIC_IR_BINARY??await buildLoader(join(directory,"lower"),"compiler/ir/demo.ts",true);
+});
 after(()=>rmSync(directory,{recursive:true,force:true}));
 function ir(source:string,files:Record<string,string>={}) {
  const dir=mkdtempSync(join(directory,"case-"));for(const [name,text]of Object.entries({"main.ets":source,...files})){mkdirSync(dirname(join(dir,name)),{recursive:true});writeFileSync(join(dir,name),text);}return nativeIr(lower,join(dir,"main.ets"));
@@ -240,7 +242,7 @@ test("IR C++ executes readonly Node owner-array visit callbacks",()=>{
 // Solo el backend ETS (etsc stage 2) implementa ProcessReadable.on; ni el
 // generador de referencia ni el generador C++ heredado (native.test.ts) lo hacen.
 test("IR C++ executes process.stdin.on admite callbacks async (#199)",{skip:!process.env.ESTATIC_SELFHOST_COMPILER},()=>assert.equal(execute("import process from \"estatic:process\";\nprocess.stdin.on(\"data\", async (chunk: string): Promise<void> => { await sleep(5); print(\"dato \" + chunk.trim()); });\nprocess.stdin.on(\"end\", async (): Promise<void> => { await sleep(20); print(\"fin\"); });\nprint(\"listo\");\n"),"listo\nfin\n"));
-test("IR C++ native aggregate fast paths survive seed synchronization",{skip:!process.env.ESTATIC_NATIVE_CODEGEN},()=>{
+test("IR C++ native aggregate fast paths survive seed synchronization",()=>{
  const project=ir('function count(xs:number[]):number{return xs.length;}function forward(xs:number[]):number{return count(xs);}let xs=[1,2];const n=forward(xs);print(n);print(xs.length);');
  const {cpp}=generateCppFromIr(project);
  // A size query must read the original place, not materialize an aggregate
@@ -355,6 +357,16 @@ test("IR C++ preserves escaped and template literal newlines",()=>{
 });
 
 test("IR C++ import() con ruta literal: const m = await import(\"./lib\") (#415)",()=>assert.equal(execute("async function cargar(): Promise<number> {\n  const m = await import(\"./lib\");\n  return m.doble(21);\n}\nasync function main(): Promise<void> {\n  const v = await cargar();\n  const otra = await import(\"./lib\");\n  console.log(v, otra.nombre);\n}\nmain();\n",{"lib.ets":"export const nombre: string = \"lib\";\nexport function doble(x: number): number { return x * 2; }\n"}),"42 lib\n"));
+test("IR C++ executes literales octales, binarios y hexadecimales",()=>assert.equal(execute("print(0o77);print(0O7);print(0xFF-0o77);print(0b1010);print(1_000);"),"63\n7\n192\n10\n1000\n"));
+for(const [name,source,expected] of [
+ ["setTimeout con el Timer descartado y guardado",'let t:Timer=setTimeout(():void=>{print("b");},40);setTimeout(():void=>{print("a");},5);print(t.valid());',"true\na\nb\n"],
+ ["setInterval cancelado por su callback y cancelTimer idempotente",'let n:number=0;let h:Timer[]=[];h.push(setInterval(():void=>{n=n+1;print(n);if(n==3){cancelTimer(h[0]);cancelTimer(h[0]);}},5));',"1\n2\n3\n"],
+ ["un temporizador que lanza una tarea y await en el nivel superior",'async function w():Promise<void>{await sleep(20);print("tarea");}setTimeout(():void=>{spawn(w());},5);await sleep(2);print("main");',"main\ntarea\n"],
+ ["stopLoop corta los intervalos",'setInterval(():void=>{print("x");stopLoop();},5);',"x\n"],
+ ["Result.valueOr",'function f(b:boolean):Result<string,string>{if(b){return ok("v");}return err("x");}print(f(true).valueOr("d"));print(f(false).valueOr("d"));const r=f(false);print(r.valueOr("e"));',"v\nd\ne\n"],
+ ["console como valor",'const c=console;c.log("a",1);c.writeLine("b");c.flush();function r():Console{print("receptor");return console;}r().log("c");',"a 1\nb\nreceptor\nc\n"],
+ ["@cpp_name en una función es @cpp_native",'@include("cmath")\n@cpp_name("std::fabs") function absolute(n:number):number;print(absolute(-2));',"2\n"],
+] as const)test("IR C++ executes "+name,()=>assert.equal(execute(source),expected));
 test("IR C++ initializes imported modules once",()=>assert.equal(execute('import {get} from "./dep";print(get());',{"dep.ets":'export let n=3;export function get():number{return n;}print("dep");'}),"dep\n3\n"));
 test("IR C++ rejects unsuccessful projects and unsupported capabilities before emission",()=>{
  const p=ir('print(1);');p.success=false;assert.throws(()=>generateCppFromIr(p),/success:true/);p.success=true;p.functions[0].blocks[0].instructions[0].op="backendEscape";assert.throws(()=>generateCppFromIr(p),/Capacidad/);
@@ -381,7 +393,8 @@ test("IR C++ explains unsupported Result<void> before invoking the C++ compiler"
  const id=project.types.length;
  project.types.push("Result<void>");
  project.typeDefinitions.push({kind:"Result",arguments:[voidId,stringId],fields:[],names:[],variants:[],numericKind:"",bits:0,signed:false,resource:false,length:0,tag:"",discriminator:"",discriminatorType:0,discriminatorValue:""});
- assert.throws(()=>new IrCppGenerator(project).type(id),error=>error instanceof IrCodegenError && /Result<void>/.test(error.message) && /std::optional<T>/.test(error.message));
+ project.functions[0].values.push(id);
+ assert.throws(()=>generateCppFromIr(project),error=>error instanceof Error && /Result<void>/.test(error.message) && /std::optional<T>/.test(error.message));
 });
 
 test("IR C++ dispatches namespace function identities",()=>assert.equal(execute('import * as ns from "./dep";print(ns.get());',{"dep.ets":'export function get():number{return 4;}'}),"4\n"));
@@ -435,27 +448,27 @@ test("IR C++ libcurl client executes GET and POST through native async",async()=
  }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
 });
 
-test("bootstrap CLI connects native frontend, IR, C++, build and execution",()=>{
- const cli=join(root,"compiler/cli.ts"),dir=mkdtempSync(join(directory,"cli-"));
- const command=(args:string[])=>spawnSync(process.execPath,["--experimental-strip-types",cli,...args],{cwd:root,encoding:"utf8",timeout:120000});
+test("etsc analiza, emite IR, construye y ejecuta",()=>{
+ const dir=mkdtempSync(join(directory,"cli-"));
+ const command=(args:string[])=>spawnSync(builder,args,{cwd:root,encoding:"utf8",timeout:120000,env:{...process.env,ESTC_ROOT:root}});
  const source=join(dir,"main.ets"),cpp=join(dir,"app.cpp"),json=join(dir,"app.ir.json"),binary=join(dir,"app");writeFileSync(source,'import { argument } from "estatic:process";print(argument(1));');
- let p=command([source,"--frontend",lower,"-o",cpp,"--binary",binary,"--emit-ir",json,"--run","--","hello"]);assert.equal(p.status,0,p.stderr);assert.equal(p.stdout,"hello\n");
- p=command(["--from-ir",json,"-o",cpp,"--binary",binary,"--run","--","IR"]);assert.equal(p.status,0,p.stderr);assert.equal(p.stdout,"IR\n");
- p=command([source,"--frontend",lower,"--check"]);assert.equal(p.status,0,p.stderr);assert.match(p.stdout,/Comprobado/);
- writeFileSync(source,'import { exitProcess } from "estatic:process";exitProcess(7);');p=command([source,"--frontend",lower,"-o",cpp,"--binary",binary,"--run"]);assert.equal(p.status,7,p.stderr);
- writeFileSync(source,'let n:number="bad";');p=command([source,"--frontend",lower,"--check"]);assert.equal(p.status,1);assert.match(p.stderr,/IR_INPUT|incompatible|comprobado/);
+ let p=command(["run",source,"-o",cpp,"--binary",binary,"--emit-ir",json,"--","hello"]);assert.equal(p.status,0,p.stderr);assert.equal(p.stdout,"hello\n");
+ p=command(["run","--from-ir",json,"-o",cpp,"--binary",binary,"--","IR"]);assert.equal(p.status,0,p.stderr);assert.equal(p.stdout,"IR\n");
+ p=command([source,"--check"]);assert.equal(p.status,0,p.stderr);
+ writeFileSync(source,'import { exitProcess } from "estatic:process";exitProcess(7);');p=command(["run",source,"-o",cpp,"--binary",binary]);assert.equal(p.status,7,p.stderr);
+ writeFileSync(source,'let n:number="bad";');p=command([source,"--check"]);assert.equal(p.status,1);assert.match(p.stderr,/error\[/);
  assert.equal(command(["--unknown"]).status,2);assert.equal(command(["--version"]).status,0);assert.equal(command(["--help"]).status,0);
 });
 
-test("bootstrap CLI reuses project config and passes aliases/roots to native loader",()=>{
+test("etsc usa la configuración del proyecto y pasa alias y raíces al cargador",()=>{
  const dir=mkdtempSync(join(directory,"config-")),modules=join(dir,"lib");mkdirSync(modules);writeFileSync(join(modules,"dep.ets"),'export const n=9;');
  const source=join(dir,"main.ets");writeFileSync(source,'import {n} from "lib/dep";print(n);');
- const config=join(dir,"estatic.config.ts");writeFileSync(config,'export default {entry:"main.ets",aliases:{lib:"./lib"},output:{cpp:"out/app.cpp",binary:"out/app"},compiler:{flags:["-O0"],linkFlags:[]}};');
- const p=spawnSync(process.execPath,["--experimental-strip-types",join(root,"compiler/cli.ts"),"--config",config,"--frontend",lower,"--run"],{cwd:dir,encoding:"utf8",timeout:120000});assert.equal(p.status,0,p.stderr);assert.equal(p.stdout,"9\n");
+ const config=join(dir,"estatic.config.json");writeFileSync(config,JSON.stringify({entry:"main.ets",aliases:{lib:"./lib"},output:{cpp:"out/app.cpp",binary:"out/app"},compiler:{flags:["-O0"],linkFlags:[]}}));
+ const command=(args:string[])=>spawnSync(builder,args,{cwd:dir,encoding:"utf8",timeout:120000,env:{...process.env,ESTC_ROOT:root}});
+ const p=command(["run","--config",config]);assert.equal(p.status,0,p.stderr);assert.equal(p.stdout,"9\n");
  writeFileSync(source,'import {n} from "dep";print(n);');
- const checked=spawnSync(process.execPath,["--experimental-strip-types",join(root,"compiler/cli.ts"),source,"--frontend",lower,"--root",modules,"--cache",join(dir,"cache"),"--check"],{cwd:dir,encoding:"utf8",timeout:120000});assert.equal(checked.status,0,checked.stderr);
+ const checked=command([source,"--root",modules,"--cache",join(dir,"cache"),"--check"]);assert.equal(checked.status,0,checked.stderr);
 });
-
 
 test("IR C++ recursive interface copies pass ASan/UBSan",()=>assert.equal(execute('interface I{render():string;}class Leaf{render():string{return "L";}}class Group{children:I[];render():string{let s="";for(const c of this.children)s+=c.render();return s;}}const x:I=new Group([new Leaf(),new Group([new Leaf()])]);const y:I=x;print(x.render());print(y.render());',{},["-fsanitize=address,undefined","-fno-omit-frame-pointer"]),"LL\nLL\n"));
 // #273: con texto constante, un JSON que no encaja con el tipo (o mal formado) es un error de compilación.
