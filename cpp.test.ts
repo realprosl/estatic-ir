@@ -367,6 +367,11 @@ for(const [name,source,expected] of [
  ["console como valor",'const c=console;c.log("a",1);c.writeLine("b");c.flush();function r():Console{print("receptor");return console;}r().log("c");',"a 1\nb\nreceptor\nc\n"],
  ["@cpp_name en una función es @cpp_native",'@include("cmath")\n@cpp_name("std::fabs") function absolute(n:number):number;print(absolute(-2));',"2\n"],
 ] as const)test("IR C++ executes "+name,()=>assert.equal(execute(source),expected));
+for(const [name,source,expected] of [
+ ["timeout: termina a tiempo, vence y en paralelo",'import { timeout } from "estatic:async";async function slow(ms:number):Promise<number>{await sleep(ms);return 7;}print(await timeout(slow(5),2000,-1));print(await timeout(slow(3000),20,-1));const both=await Promise.all([timeout(slow(5),2000,0),timeout(slow(3000),20,1)]);print(both[0]);print(both[1]);',"7\n-1\n7\n1\n"],
+ ["timeout: con una tarea guardada y con una clase",'import { timeout } from "estatic:async";class C{n:number=1;}async function c():Promise<C>{await sleep(1);return new C();}async function slow():Promise<string>{await sleep(5);return "v";}async function main():Promise<void>{let t=slow();print(await timeout(move(t),2000,""));const r=await timeout(c(),2000,new C());print(r.n);}await main();',"v\n1\n"],
+ ["retry: reintenta, agota los intentos y admite 0",'import { retry } from "estatic:async";let n:number=0;async function flaky():Promise<number>{n=n+1;await sleep(1);return n<3?-1:n;}async function never():Promise<string>{n=n+1;return "";}print(await retry(flaky,5,2,-1));print(n);n=0;print("["+await retry(never,4,1,"")+"]");print(n);n=0;print(await retry(flaky,0,1,-9));print(n);',"3\n3\n[]\n4\n-9\n0\n"],
+] as const)test("IR C++ executes estatic:async "+name,()=>assert.equal(execute(source),expected));
 test("IR C++ initializes imported modules once",()=>assert.equal(execute('import {get} from "./dep";print(get());',{"dep.ets":'export let n=3;export function get():number{return n;}print("dep");'}),"dep\n3\n"));
 test("IR C++ rejects unsuccessful projects and unsupported capabilities before emission",()=>{
  const p=ir('print(1);');p.success=false;assert.throws(()=>generateCppFromIr(p),/success:true/);p.success=true;p.functions[0].blocks[0].instructions[0].op="backendEscape";assert.throws(()=>generateCppFromIr(p),/Capacidad/);
