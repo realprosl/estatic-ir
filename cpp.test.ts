@@ -397,6 +397,10 @@ test("IR C++ explains unsupported Result<void> before invoking the C++ compiler"
  assert.throws(()=>generateCppFromIr(project),error=>error instanceof Error && /Result<void>/.test(error.message) && /std::optional<T>/.test(error.message));
 });
 
+test("IR C++ executes watchFs: avisos, callback que cancela y capturas liberadas, con ASan/UBSan",()=>{
+ const watched=mkdtempSync(join(directory,"watch-"));
+ assert.equal(execute('import fs, { watchFs, unwatchFs, FsEvent, FsWatcher } from "estatic:fs";let all:FsWatcher[]=[];let n:number=0;all.push(watchFs("'+watched+'",(e:FsEvent):void=>{n=n+1;print(e.path());unwatchFs(all[0]);}));print(all[0].valid());async function go():Promise<void>{await sleep(20);fs.writeFileSync("'+watched+'/x.txt","1");}spawn(go());',{},["-fsanitize=address,undefined","-fno-omit-frame-pointer"]),"true\nx.txt\n");
+});
 test("IR C++ dispatches namespace function identities",()=>assert.equal(execute('import * as ns from "./dep";print(ns.get());',{"dep.ets":'export function get():number{return 4;}'}),"4\n"));
 test("IR C++ ownership and exact arithmetic pass ASan/UBSan",()=>assert.equal(execute('class C{x:number=1;}class Pair{a:ptr<C>;b:ptr<C>;}function f():number{let p=new Pair(new C(),new C());const q=move(p.a);p.a=new C();return q.x+p.a.x;}function add(n:i64):i64{const one:i64=1;return n+one;}print(f());print(add(9223372036854775807));',{},["-fsanitize=address,undefined","-fno-omit-frame-pointer"]),"2\n-9223372036854775808\n"));
 
