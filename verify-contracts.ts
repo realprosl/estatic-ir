@@ -2,7 +2,7 @@ import { IrSource, IrProject, IrFunction, IrIssue } from "./model";
 
 // Validate table references before any dataflow pass indexes through them.
 export function verifyIrTables(project: constRef<IrProject>): IrIssue[] {
-  let issues: IrIssue[] = []; const source = new IrSource("","","",-1,0,0);
+  let issues: IrIssue[] = []; const source: rc<IrSource> = new IrSource("","","",-1,0,0);
   const count: number = project.types.length;
   if (project.typeDefinitions.length != count) { issues.push(new IrIssue("IR_INVALID","Tabla de tipos incompleta",source)); return issues; }
   for (let at: number = 0; at < count; at = at+1) {
@@ -127,7 +127,7 @@ export function verifyFunctionContracts(project: constRef<IrProject>, f: constRe
 }
 
 export function verifyModuleContracts(project: constRef<IrProject>): IrIssue[] {
-  let issues: IrIssue[] = []; const source = new IrSource("","","",-1,0,0);
+  let issues: IrIssue[] = []; const source: rc<IrSource> = new IrSource("","","",-1,0,0);
   let ids: string[] = []; let finalizers: number[] = [];
   for (const module of project.modules) {
     if (module.id == "" || module.sourceHash == "" || module.file == "" || ids.includes(module.id)) issues.push(new IrIssue("IR_INVALID","Identidad de módulo inválida/duplicada",source)); ids.push(module.id);

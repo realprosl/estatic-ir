@@ -23,18 +23,18 @@ import { IrProject, IrFunction, IrInstruction, IrType, IrSource } from "./model"
 export class IntegerInference {
   project: IrProject; numberType: number; integerType: number;
   candidate: boolean[]; known: number[]; definitions: number[]; definitionBlocks: number[];
-  retyped: boolean[]; parameters: boolean[][];
-  constructor(project: IrProject) { this.parameters = []; this.project = project; this.numberType = -1; this.integerType = -1; this.candidate = []; this.known = []; this.definitions = []; this.definitionBlocks = []; this.retyped = []; }
+  retyped: boolean[]; parameters: boolean[][]; dirty: boolean[];
+  constructor(project: IrProject) { this.parameters = []; this.dirty = []; this.project = project; this.numberType = -1; this.integerType = -1; this.candidate = []; this.known = []; this.definitions = []; this.definitionBlocks = []; this.retyped = []; }
   // i64 en la tabla de tipos del proyecto (lo crea si no está).
   ensureInteger(): number {
     for (let at: number = 0; at < this.project.types.length; at = at + 1) if (this.project.types[at] == "i64") return at;
-    let shape: IrType = new IrType("scalar"); shape.numericKind = "integer"; shape.bits = 64; shape.isSigned = true;
+    let shape: rc<IrType> = new IrType("scalar"); shape.numericKind = "integer"; shape.bits = 64; shape.isSigned = true;
     this.project.types.push("i64"); this.project.typeDefinitions.push(shape); return this.project.types.length - 1;
   }
-  instruction(f: number, value: number): IrInstruction { return this.project.functions[f].blocks[this.definitionBlocks[value]].instructions[this.definitions[value]]; }
+  instruction(f: number, value: number): rc<IrInstruction> { return this.project.functions[f].blocks[this.definitionBlocks[value]].instructions[this.definitions[value]]; }
   isConstant(f: number, value: number, limit: number): boolean {
     if (this.definitions[value] < 0) return false;
-    const i: IrInstruction = this.instruction(f, value);
+    const i: rc<IrInstruction> = this.instruction(f, value);
     if (i.op != "constant" || i.typeId != this.numberType) return false;
     const text: string = i.text; let start: number = 0; if (text.startsWith("-")) start = 1;
     if (text.length == start || text.length - start > limit || text == "-0") return false;
@@ -44,7 +44,7 @@ export class IntegerInference {
   bounded(f: number, value: number): boolean {
     if (this.isConstant(f, value, 9)) return true;
     if (this.definitions[value] < 0) return false;
-    const i: IrInstruction = this.instruction(f, value); return i.op == "property" && i.text == "length";
+    const i: rc<IrInstruction> = this.instruction(f, value); return i.op == "property" && i.text == "length";
   }
   // 1 entero, 0 no; known[] lo guarda durante una vuelta del punto fijo.
   integral(f: number, value: number): boolean {
@@ -52,7 +52,7 @@ export class IntegerInference {
     if (this.known[value] >= 0) return this.known[value] == 1;
     let result: boolean = false;
     if (this.definitions[value] >= 0) {
-      const i: IrInstruction = this.instruction(f, value);
+      const i: rc<IrInstruction> = this.instruction(f, value);
       if (i.op == "constant") result = this.isConstant(f, value, 15);
       else if (i.op == "load") result = i.place >= 0 && this.candidate[i.place];
       else if (i.op == "property") result = i.text == "length" && i.typeId == this.numberType;
@@ -65,9 +65,9 @@ export class IntegerInference {
     if (result) this.known[value] = 1; else this.known[value] = 0;
     return result;
   }
-  convert(f: number, value: number, typeId: number, source: IrSource): IrInstruction {
+  convert(f: number, value: number, typeId: number, source: rc<IrSource>): rc<IrInstruction> {
     const result: number = this.project.functions[f].values.length; this.project.functions[f].values.push(typeId);
-    let conversion: IrInstruction = new IrInstruction("convert", result, typeId, source); conversion.operands.push(value); return conversion;
+    let conversion: rc<IrInstruction> = new IrInstruction("convert", result, typeId, source); conversion.operands.push(value); return conversion;
   }
   // Parámetros enteros: solo funciones cuyas llamadas son todas directas y del mismo
   // módulo (la firma depende solo de su módulo, así las cabeceras y los objetos
@@ -83,7 +83,7 @@ export class IntegerInference {
       if (i.op != "call" || p.functions[i.callee].source.moduleId != fn.source.moduleId || i.operands.length != p.functions[i.callee].parameterTypes.length) allowed[i.callee] = false;
     }
     for (let g: number = 0; g < p.functions.length; g = g + 1) {
-      const fn: IrFunction = p.functions[g]; let flags: boolean[] = []; let count: number = 0;
+      const fn: rc<IrFunction> = p.functions[g]; let flags: boolean[] = []; let count: number = 0;
       for (const place of fn.places) if (place.parameter) count = count + 1;
       for (const t of fn.parameterTypes) flags.push(allowed[g] && count == fn.parameterTypes.length && t == this.numberType);
       this.parameters.push(flags);
@@ -91,20 +91,20 @@ export class IntegerInference {
   }
   // Lugar del parámetro k de la función f (o -1).
   parameterPlace(f: number, k: number): number {
-    let seen: number = 0; const fn: IrFunction = this.project.functions[f];
+    let seen: number = 0; const fn: rc<IrFunction> = this.project.functions[f];
     for (let p: number = 0; p < fn.places.length; p = p + 1) if (fn.places[p].parameter) { if (seen == k) return p; seen = seen + 1; }
     return -1;
   }
   // Variables candidatas de f tras el punto fijo local; true si queda alguna.
   analyze(f: number): boolean {
-    const fn: IrFunction = this.project.functions[f];
+    const fn: rc<IrFunction> = this.project.functions[f];
     this.candidate = []; for (const place of fn.places) this.candidate.push(place.kind == "local" && !place.parameter && place.global < 0 && place.typeId == this.numberType);
     for (let k: number = 0; k < this.parameters[f].length; k = k + 1) if (this.parameters[f][k]) { const place: number = this.parameterPlace(f, k); if (place >= 0 && fn.places[place].kind == "local" && fn.places[place].global < 0 && fn.places[place].typeId == this.numberType) this.candidate[place] = true; }
     for (const place of fn.places) if (place.base >= 0) this.candidate[place.base] = false;
     for (const place of fn.framePlaces) this.candidate[place] = false;
     this.definitions = []; this.definitionBlocks = []; for (const value of fn.values) { this.definitions.push(-1); this.definitionBlocks.push(-1); }
     for (let b: number = 0; b < fn.blocks.length; b = b + 1) for (let k: number = 0; k < fn.blocks[b].instructions.length; k = k + 1) {
-      const i: IrInstruction = fn.blocks[b].instructions[k];
+      const i: rc<IrInstruction> = fn.blocks[b].instructions[k];
       if (i.result >= 0) { this.definitions[i.result] = k; this.definitionBlocks[i.result] = b; }
       if (i.place >= 0 && i.op != "load" && i.op != "store") this.candidate[i.place] = false;
     }
@@ -120,16 +120,16 @@ export class IntegerInference {
   // Un paso del punto fijo entre funciones: descarta parámetros que dejan de ser
   // enteros dentro de f o que reciben un argumento no entero desde f.
   propagate(f: number): boolean {
-    this.analyze(f); let changed: boolean = false; const fn: IrFunction = this.project.functions[f];
-    for (let k: number = 0; k < this.parameters[f].length; k = k + 1) if (this.parameters[f][k]) { const place: number = this.parameterPlace(f, k); if (place < 0 || !this.candidate[place]) { this.parameters[f][k] = false; changed = true; } }
+    this.analyze(f); let changed: boolean = false; const fn: rc<IrFunction> = this.project.functions[f];
+    for (let k: number = 0; k < this.parameters[f].length; k = k + 1) if (this.parameters[f][k]) { const place: number = this.parameterPlace(f, k); if (place < 0 || !this.candidate[place]) { this.parameters[f][k] = false; changed = true; this.dirty[f] = true; } }
     for (const block of fn.blocks) for (const i of block.instructions) if (i.op == "call" && i.callee >= 0) {
-      for (let k: number = 0; k < i.operands.length && k < this.parameters[i.callee].length; k = k + 1) if (this.parameters[i.callee][k] && !this.integral(f, i.operands[k])) { this.parameters[i.callee][k] = false; changed = true; }
+      for (let k: number = 0; k < i.operands.length && k < this.parameters[i.callee].length; k = k + 1) if (this.parameters[i.callee][k] && !this.integral(f, i.operands[k])) { this.parameters[i.callee][k] = false; changed = true; this.dirty[i.callee] = true; }
     }
     return changed;
   }
-  integerArgument(i: IrInstruction, k: number): boolean { return i.op == "call" && i.callee >= 0 && k < this.parameters[i.callee].length && this.parameters[i.callee][k]; }
+  integerArgument(i: rc<IrInstruction>, k: number): boolean { return i.op == "call" && i.callee >= 0 && k < this.parameters[i.callee].length && this.parameters[i.callee][k]; }
   run(f: number): void {
-    const fn: IrFunction = this.project.functions[f];
+    const fn: rc<IrFunction> = this.project.functions[f];
     let calls: boolean = false;
     for (const block of fn.blocks) for (const i of block.instructions) for (let k: number = 0; k < i.operands.length; k = k + 1) if (this.integerArgument(i, k)) calls = true;
     if (!this.analyze(f) && !calls) return;
@@ -148,27 +148,27 @@ export class IntegerInference {
     for (let p: number = 0; p < fn.places.length; p = p + 1) if (this.candidate[p]) this.project.functions[f].places[p].typeId = this.integerType;
     for (let k: number = 0; k < this.parameters[f].length; k = k + 1) if (this.parameters[f][k]) this.project.functions[f].parameterTypes[k] = this.integerType;
     for (let b: number = 0; b < fn.blocks.length; b = b + 1) {
-      let rewritten: IrInstruction[] = [];
+      let rewritten: rc<IrInstruction>[] = [];
       for (const original of this.project.functions[f].blocks[b].instructions) {
-        let i: IrInstruction = original;
+        let i: rc<IrInstruction> = original;
         const consumer: boolean = (i.op == "binary" && i.result >= 0 && i.result < count && this.retyped[i.result]) || (i.op == "store" && i.place >= 0 && this.candidate[i.place]);
         const comparison: boolean = i.op == "binary" && ["<",">","<=",">=","==","!="].includes(i.text);
         for (let k: number = 0; k < i.operands.length; k = k + 1) {
           const value: number = i.operands[k]; const integer: boolean = value >= 0 && value < count && this.retyped[value];
           const integerConsumer: boolean = consumer || this.integerArgument(i, k);
-          if (integer && !integerConsumer && !comparison) { const conversion: IrInstruction = this.convert(f, value, this.numberType, i.source); rewritten.push(conversion); i.operands[k] = conversion.result; }
+          if (integer && !integerConsumer && !comparison) { const conversion: rc<IrInstruction> = this.convert(f, value, this.numberType, i.source); rewritten.push(conversion); i.operands[k] = conversion.result; }
           else if (!integer && integerConsumer && value >= 0 && value < count && constants[value] != "") {
             // Una constante entera se repite directamente como i64 (sin conversión).
             const result: number = this.project.functions[f].values.length; this.project.functions[f].values.push(this.integerType);
-            let constant: IrInstruction = new IrInstruction("constant", result, this.integerType, i.source); constant.text = constants[value]; rewritten.push(constant); i.operands[k] = result;
+            let constant: rc<IrInstruction> = new IrInstruction("constant", result, this.integerType, i.source); constant.text = constants[value]; rewritten.push(constant); i.operands[k] = result;
           }
-          else if (!integer && integerConsumer) { const conversion: IrInstruction = this.convert(f, value, this.integerType, i.source); rewritten.push(conversion); i.operands[k] = conversion.result; }
+          else if (!integer && integerConsumer) { const conversion: rc<IrInstruction> = this.convert(f, value, this.integerType, i.source); rewritten.push(conversion); i.operands[k] = conversion.result; }
         }
         if (i.result >= 0 && i.result < count && this.retyped[i.result]) { i.typeId = this.integerType; this.project.functions[f].values[i.result] = this.integerType; }
         rewritten.push(i);
       }
       const value: number = this.project.functions[f].blocks[b].value;
-      if (value >= 0 && value < count && this.retyped[value]) { const conversion: IrInstruction = this.convert(f, value, this.numberType, this.project.functions[f].blocks[b].source); rewritten.push(conversion); this.project.functions[f].blocks[b].value = conversion.result; }
+      if (value >= 0 && value < count && this.retyped[value]) { const conversion: rc<IrInstruction> = this.convert(f, value, this.numberType, this.project.functions[f].blocks[b].source); rewritten.push(conversion); this.project.functions[f].blocks[b].value = conversion.result; }
       this.project.functions[f].blocks[b].instructions = rewritten;
     }
   }
@@ -181,7 +181,9 @@ export function inferIntegers(project: IrProject): IrProject {
   inference.integerType = inference.ensureInteger();
   inference.eligible();
   let changed: boolean = true;
-  while (changed) { changed = false; for (let f: number = 0; f < project.functions.length; f = f + 1) if (inference.propagate(f)) changed = true; }
+  // propagate(f) solo depende de los parámetros de f: se repite si han cambiado.
+  for (let f: number = 0; f < project.functions.length; f = f + 1) inference.dirty.push(true);
+  while (changed) { changed = false; for (let f: number = 0; f < project.functions.length; f = f + 1) if (inference.dirty[f]) { inference.dirty[f] = false; if (inference.propagate(f)) changed = true; } }
   for (let f: number = 0; f < project.functions.length; f = f + 1) inference.run(f);
   return inference.project;
 }

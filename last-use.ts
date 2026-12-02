@@ -30,43 +30,50 @@ function moveInFunction(project: ref<IrProject>, f: number): void {
     const movable: boolean = typeId >= 0 && typeId < project.typeDefinitions.length && !project.typeDefinitions[typeId].resource && !fixedKinds.includes(project.typeDefinitions[typeId].kind);
     candidate.push(project.functions[f].places[p].kind == "local" && project.functions[f].places[p].base < 0 && project.functions[f].places[p].global < 0 && !project.functions[f].places[p].readOnly && movable);
   }
-  let any: boolean = false;
   for (let b: number = 0; b < blocks; b = b+1) for (let at: number = 0; at < project.functions[f].blocks[b].instructions.length; at = at+1) {
     const place: number = project.functions[f].blocks[b].instructions[at].place; if (place < 0 || place >= places || root[place] < 0) continue;
     const op: string = project.functions[f].blocks[b].instructions[at].op;
     if (op != "load" && op != "store") candidate[root[place]] = false; // préstamos, iteradores, movimientos...
   }
-  for (let p: number = 0; p < places; p = p+1) if (candidate[p]) any = true;
-  if (!any) return;
-  // Vivacidad hacia atrás hasta el punto fijo: live[b*places+p] = p vivo a la entrada de b.
-  let live: boolean[] = []; for (let at: number = 0; at < blocks*places; at = at+1) live.push(false);
+  // Solo las variables candidatas tienen columna; slot[p] es la de la raíz de p (o -1).
+  let columns: number[] = []; let count: number = 0;
+  for (let p: number = 0; p < places; p = p+1) { columns.push(candidate[p] ? count : -1); if (candidate[p]) count = count+1; }
+  if (count == 0) return;
+  let slot: number[] = []; for (let p: number = 0; p < places; p = p+1) slot.push(root[p] < 0 ? -1 : columns[root[p]]);
+  // Vivacidad hacia atrás hasta el punto fijo: live[b*count+c] = c vivo a la entrada
+  // de b. Un bloque se repite solo si ha cambiado alguno de sus sucesores.
+  let live: boolean[] = []; for (let at: number = 0; at < blocks*count; at = at+1) live.push(false);
+  let predecessors: number[][] = []; let dirty: boolean[] = []; for (let b: number = 0; b < blocks; b = b+1) { predecessors.push([]); dirty.push(true); }
+  for (let b: number = 0; b < blocks; b = b+1) for (let t: number = 0; t < project.functions[f].blocks[b].targets.length; t = t+1) { const target: number = project.functions[f].blocks[b].targets[t]; if (target >= 0 && target < blocks) predecessors[target].push(b); }
   let changed: boolean = true;
   while (changed) {
     changed = false;
-    for (let b: number = blocks-1; b >= 0; b = b-1) {
-      let current: boolean[] = liveOut(project,f,b,live,places);
-      for (let at: number = project.functions[f].blocks[b].instructions.length-1; at >= 0; at = at-1) step(project,f,b,at,root,candidate,current);
-      for (let p: number = 0; p < places; p = p+1) if (current[p] && !live[b*places+p]) { live[b*places+p] = true; changed = true; }
+    for (let b: number = blocks-1; b >= 0; b = b-1) if (dirty[b]) {
+      dirty[b] = false; let current: boolean[] = liveOut(project,f,b,live,count);
+      for (let at: number = project.functions[f].blocks[b].instructions.length-1; at >= 0; at = at-1) step(project,f,b,at,root,slot,current);
+      let grown: boolean = false;
+      for (let c: number = 0; c < count; c = c+1) if (current[c] && !live[b*count+c]) { live[b*count+c] = true; grown = true; }
+      if (grown) { changed = true; for (const predecessor of predecessors[b]) dirty[predecessor] = true; }
     }
   }
   // Un `load` de la variable entera es su último uso si no está viva justo después.
   for (let b: number = 0; b < blocks; b = b+1) {
-    let current: boolean[] = liveOut(project,f,b,live,places);
+    let current: boolean[] = liveOut(project,f,b,live,count);
     for (let at: number = project.functions[f].blocks[b].instructions.length-1; at >= 0; at = at-1) {
       const place: number = project.functions[f].blocks[b].instructions[at].place;
-      if (project.functions[f].blocks[b].instructions[at].op == "load" && place >= 0 && place < places && root[place] == place && candidate[place] && !current[place]) {
+      if (project.functions[f].blocks[b].instructions[at].op == "load" && place >= 0 && place < places && root[place] == place && slot[place] >= 0 && !current[slot[place]]) {
         project.functions[f].blocks[b].instructions[at].op = "move"; project.functions[f].blocks[b].instructions[at].effects = ["transfer"];
       }
-      step(project,f,b,at,root,candidate,current);
+      step(project,f,b,at,root,slot,current);
     }
   }
 }
 
-function liveOut(project: constRef<IrProject>, f: number, b: number, live: constRef<boolean[]>, places: number): boolean[] {
-  let current: boolean[] = []; for (let p: number = 0; p < places; p = p+1) current.push(false);
+function liveOut(project: constRef<IrProject>, f: number, b: number, live: constRef<boolean[]>, count: number): boolean[] {
+  let current: boolean[] = []; for (let c: number = 0; c < count; c = c+1) current.push(false);
   for (let t: number = 0; t < project.functions[f].blocks[b].targets.length; t = t+1) {
     const target: number = project.functions[f].blocks[b].targets[t]; if (target < 0 || target >= project.functions[f].blocks.length) continue;
-    for (let p: number = 0; p < places; p = p+1) if (live[target*places+p]) current[p] = true;
+    for (let c: number = 0; c < count; c = c+1) if (live[target*count+c]) current[c] = true;
   }
   return current;
 }
@@ -74,9 +81,9 @@ function liveOut(project: constRef<IrProject>, f: number, b: number, live: const
 // Efecto de una instrucción sobre la vivacidad (de abajo arriba): una escritura
 // de la variable entera la mata; cualquier otro acceso a ella o a una de sus
 // proyecciones la usa.
-function step(project: constRef<IrProject>, f: number, b: number, at: number, root: constRef<number[]>, candidate: constRef<boolean[]>, current: ref<boolean[]>): void {
+function step(project: constRef<IrProject>, f: number, b: number, at: number, root: constRef<number[]>, slot: constRef<number[]>, current: ref<boolean[]>): void {
   const place: number = project.functions[f].blocks[b].instructions[at].place;
-  if (place < 0 || place >= root.length || root[place] < 0 || !candidate[root[place]]) return;
-  if (project.functions[f].blocks[b].instructions[at].op == "store" && root[place] == place) current[place] = false;
-  else current[root[place]] = true;
+  if (place < 0 || place >= slot.length || slot[place] < 0) return;
+  if (project.functions[f].blocks[b].instructions[at].op == "store" && root[place] == place) current[slot[place]] = false;
+  else current[slot[place]] = true;
 }

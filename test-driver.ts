@@ -23,7 +23,7 @@ function testIr(): void {
   }
   if (ir.success && mode != "") {
     if (mode == "early-end-arm") {
-      let end = new IrInstruction("endBorrow",-1,-1,ir.functions[0].source); end.lease = 0;
+      let end: rc<IrInstruction> = new IrInstruction("endBorrow",-1,-1,ir.functions[0].source); end.lease = 0;
       ir.functions[0].blocks[1].instructions.push(end);
     }
     if (mode == "fixed-count") for (let f: number = 0; f < ir.functions.length; f = f+1) for (let b: number = 0; b < ir.functions[f].blocks.length; b = b+1) for (let at: number = 0; at < ir.functions[f].blocks[b].instructions.length; at = at+1) {
@@ -49,7 +49,7 @@ function testIr(): void {
       if (mode == "frame-places") ir.functions[f].framePlaces = [];
       if (mode == "frame-index") ir.functions[f].frameValues.push(999999);
       for (let b: number = 0; b < ir.functions[f].blocks.length; b = b+1) {
-        let retained: IrInstruction[] = [];
+        let retained: rc<IrInstruction>[] = [];
         for (const i of ir.functions[f].blocks[b].instructions) { if (!(mode == "no-resume" && i.op == "resume")) retained.push(i); if (mode == "duplicate-resume" && i.op == "resume") retained.push(i); }
         ir.functions[f].blocks[b].instructions = retained;
         if (mode == "resume-entry" && ir.functions[f].blocks[b].terminator == "suspend") ir.functions[f].blocks[b].targets[1] = ir.functions[f].blocks[b].targets[0];
@@ -57,7 +57,7 @@ function testIr(): void {
     }
     if (mode == "numeric-bits") for (let at: number = 0; at < ir.types.length; at = at+1) if (ir.types[at] == "i8") ir.typeDefinitions[at].bits = 64;
     if (mode == "no-end" || mode == "no-drop" || mode == "no-frame-drop") for (let f: number = 0; f < ir.functions.length; f = f+1) for (let b: number = 0; b < ir.functions[f].blocks.length; b = b+1) {
-      let retained: IrInstruction[] = []; for (const i of ir.functions[f].blocks[b].instructions) if (!(mode == "no-end" && i.op == "endBorrow") && !(mode == "no-drop" && i.op == "dropRemaining") && !(mode == "no-frame-drop" && i.op == "dropFrame")) retained.push(i); ir.functions[f].blocks[b].instructions = retained;
+      let retained: rc<IrInstruction>[] = []; for (const i of ir.functions[f].blocks[b].instructions) if (!(mode == "no-end" && i.op == "endBorrow") && !(mode == "no-drop" && i.op == "dropRemaining") && !(mode == "no-frame-drop" && i.op == "dropFrame")) retained.push(i); ir.functions[f].blocks[b].instructions = retained;
     }
     if (mode == "entry") ir.entry = 999;
     if (mode == "order") ir.initializationOrder = [];
@@ -74,7 +74,7 @@ function testIr(): void {
     if (mode == "dominance") {
       const source = ir.functions[0].source; const typeId: number = ir.functions[0].values[0];
       const value: number = ir.functions[0].values.length; ir.functions[0].values.push(typeId);
-      let definition = new IrInstruction("constant",value,typeId,source); definition.text = "1";
+      let definition: rc<IrInstruction> = new IrInstruction("constant",value,typeId,source); definition.text = "1";
       ir.functions[0].blocks[1].instructions.push(definition);
       ir.functions[0].blocks[2].value = value;
     }

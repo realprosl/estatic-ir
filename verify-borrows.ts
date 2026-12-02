@@ -1,45 +1,81 @@
-import { IrProject, IrFunction, IrIssue } from "./model";
-import { IrBorrowAnalysis, IrLeaseSet, irLeaseUnion, irLeaseRemove, irLeaseEqual } from "./borrows";
-import { irPlacePath } from "./verify-memory";
-export function verifyBorrowRoutes(project: constRef<IrProject>, f: constRef<IrFunction>): IrIssue[] {
-  let issues: IrIssue[] = []; let analysis = new IrBorrowAnalysis(f,project.types); analysis.propagate();
-  let availableOut: IrLeaseSet[] = []; let activeOut: IrLeaseSet[] = []; let reachable: boolean[] = []; for (const block of f.blocks) { activeOut.push(new IrLeaseSet()); let available = new IrLeaseSet(); for (let lease: number = 0; lease < f.leases.length; lease = lease+1) available.values.push(lease); availableOut.push(available); reachable.push(false); }
-  if (f.blocks.length == 0) return issues; reachable[0] = true;
+import { IrProject, IrFunction, IrInstruction, IrIssue } from "./model";
+import { IrBorrowAnalysis, IrTypeFacts } from "./borrows";
+import { irPlacePaths } from "./verify-memory";
+// Conjuntos de préstamos por bits (31 por palabra).
+function leaseSet(bits: ref<number[]>, lease: number): void {
+  const word: number = Math.floor(lease/31); bits[word] = bits[word] | (1 << (lease-word*31));
+}
+function leaseHas(bits: constRef<number[]>, lease: number): boolean {
+  const word: number = Math.floor(lease/31); return (bits[word] & (1 << (lease-word*31))) != 0;
+}
+function leaseClear(bits: ref<number[]>, lease: number): void {
+  if (leaseHas(bits,lease)) { const word: number = Math.floor(lease/31); bits[word] = bits[word] ^ (1 << (lease-word*31)); }
+}
+function leaseEmpty(bits: constRef<number[]>): boolean { for (const word of bits) if (word != 0) return false; return true; }
+function sameLeases(left: constRef<number[]>, right: constRef<number[]>): boolean { for (let at: number = 0; at < left.length; at = at+1) if (left[at] != right[at]) return false; return true; }
+const borrowOps: string[] = ["borrow","address"];
+const mutationOps: string[] = ["store","move","dropRemaining"];
+const exitOps: string[] = ["return","cancel","suspend","trap"];
+function overlapping(left: constRef<string>, right: constRef<string>): boolean { return left == right || left.startsWith(right+".") || right.startsWith(left+"."); }
+export function verifyBorrowRoutes(project: constRef<IrProject>, f: rc<IrFunction>, types: rc<IrTypeFacts>): IrIssue[] {
+  let issues: IrIssue[] = []; let relevant: boolean = f.leases.length > 0;
+  // Instrucciones que empiezan o terminan un préstamo, y las que además pueden chocar con uno.
+  for (let b: number = 0; b < f.blocks.length && !relevant; b = b+1) for (let at: number = 0; at < f.blocks[b].instructions.length; at = at+1) if (f.blocks[b].instructions[at].op == "endBorrow" || borrowOps.includes(f.blocks[b].instructions[at].op)) { relevant = true; break; }
+  if (!relevant || f.blocks.length == 0) return issues;
+  let analysis = new IrBorrowAnalysis(f,types); analysis.propagate();
+  const leases: number = f.leases.length; const words: number = Math.ceil(leases/31);
+  let none: number[] = []; let all: number[] = []; for (let at: number = 0; at < words; at = at+1) { none.push(0); all.push(0); }
+  for (let lease: number = 0; lease < leases; lease = lease+1) leaseSet(all,lease);
+  let predecessors: number[][] = []; let reachable: boolean[] = []; let dirty: boolean[] = []; let activeOut: number[][] = []; let availableOut: number[][] = [];
+  for (let b: number = 0; b < f.blocks.length; b = b+1) { predecessors.push([]); reachable.push(false); dirty.push(true); activeOut.push(none); availableOut.push(all); }
+  for (let b: number = 0; b < f.blocks.length; b = b+1) for (const target of f.blocks[b].targets) if (target >= 0 && target < f.blocks.length && !predecessors[target].includes(b)) predecessors[target].push(b);
+  let pending: number[] = [0]; reachable[0] = true;
+  while (pending.length > 0) { const b: number = pending[pending.length-1]; pending.pop(); for (const target of f.blocks[b].targets) if (target >= 0 && target < f.blocks.length && !reachable[target]) { reachable[target] = true; pending.push(target); } }
+  // Principio y final de préstamos de cada bloque, en orden (final: -1-lease).
+  let events: number[][] = [];
+  for (let b: number = 0; b < f.blocks.length; b = b+1) {
+    let own: number[] = [];
+    for (let at: number = 0; at < f.blocks[b].instructions.length; at = at+1) {
+      const lease: number = f.blocks[b].instructions[at].lease; if (lease < 0 || lease >= leases) continue;
+      if (f.blocks[b].instructions[at].op == "endBorrow") own.push(-1-lease); else if (borrowOps.includes(f.blocks[b].instructions[at].op)) own.push(lease);
+    }
+    events.push(own);
+  }
   let changed: boolean = true;
   while (changed) {
     changed = false;
-    for (let b: number = 0; b < f.blocks.length; b = b+1) {
-      let active: number[] = []; let available: number[] = []; let first: boolean = b != 0;
-      for (let predecessor: number = 0; predecessor < f.blocks.length; predecessor = predecessor+1) if (reachable[predecessor] && f.blocks[predecessor].targets.includes(b)) { if (!reachable[b]) { reachable[b] = true; changed = true; } active = irLeaseUnion(active,activeOut[predecessor].values);
-        if (first) { available = availableOut[predecessor].values; first = false; }
-        else { let common: number[] = []; for (const lease of available) if (availableOut[predecessor].values.includes(lease)) common.push(lease); available = common; }
+    for (let b: number = 0; b < f.blocks.length; b = b+1) if (reachable[b] && dirty[b]) {
+      dirty[b] = false; let active: number[] = none; let available: number[] = none; let first: boolean = b != 0;
+      for (const predecessor of predecessors[b]) if (reachable[predecessor]) {
+        for (let at: number = 0; at < words; at = at+1) { active[at] = active[at] | activeOut[predecessor][at]; available[at] = first ? availableOut[predecessor][at] : available[at] & availableOut[predecessor][at]; }
+        first = false;
       }
-      if (!reachable[b]) continue;
-      for (const i of f.blocks[b].instructions) { if (["borrow","address"].includes(i.op) && i.lease >= 0) { active = irLeaseUnion(active,[i.lease]); available = irLeaseUnion(available,[i.lease]); } if (i.op == "endBorrow") { active = irLeaseRemove(active,i.lease); available = irLeaseRemove(available,i.lease); } }
-      if (!irLeaseEqual(active,activeOut[b].values) || !irLeaseEqual(available,availableOut[b].values)) { activeOut[b].values = active; availableOut[b].values = available; changed = true; }
+      for (const event of events[b]) { if (event >= 0) { leaseSet(active,event); leaseSet(available,event); } else { leaseClear(active,-1-event); leaseClear(available,-1-event); } }
+      if (!sameLeases(active,activeOut[b]) || !sameLeases(available,availableOut[b])) { activeOut[b] = active; availableOut[b] = available; changed = true; for (const target of f.blocks[b].targets) if (target >= 0 && target < f.blocks.length) dirty[target] = true; }
     }
   }
+  const paths: string[] = irPlacePaths(f);
   for (let b: number = 0; b < f.blocks.length; b = b+1) if (reachable[b]) {
-    let available: number[] = []; let first: boolean = b != 0;
-    for (let predecessor: number = 0; predecessor < f.blocks.length; predecessor = predecessor+1) if (reachable[predecessor] && f.blocks[predecessor].targets.includes(b)) {
-      if (first) { available = availableOut[predecessor].values; first = false; }
-      else { let common: number[] = []; for (const lease of available) if (availableOut[predecessor].values.includes(lease)) common.push(lease); available = common; }
+    let active: number[] = none; let available: number[] = none; let first: boolean = b != 0;
+    for (const predecessor of predecessors[b]) if (reachable[predecessor]) {
+      for (let at: number = 0; at < words; at = at+1) { active[at] = active[at] | activeOut[predecessor][at]; available[at] = first ? availableOut[predecessor][at] : available[at] & availableOut[predecessor][at]; }
+      first = false;
     }
-    let active: number[] = []; for (let predecessor: number = 0; predecessor < f.blocks.length; predecessor = predecessor+1) if (reachable[predecessor] && f.blocks[predecessor].targets.includes(b)) active = irLeaseUnion(active,activeOut[predecessor].values);
-    for (const i of f.blocks[b].instructions) {
-      const uses: number[] = analysis.uses(i); for (const lease of uses) if (!available.includes(lease)) issues.push(new IrIssue("IR_INVALID","Uso de préstamo fuera de su duración CFG",i.source));
-      if (["borrow","address"].includes(i.op)) {
-        if ((i.lease) < 0 || i.lease >= f.leases.length || f.leases[i.lease].value != i.result || f.leases[i.lease].place != i.place) { issues.push(new IrIssue("IR_INVALID","Identidad de préstamo inválida",i.source)); continue; }
-        const projectionKey: string = irPlacePath(f,i.place,0);
-        for (const previous of active) if (previous >= 0 && previous < f.leases.length) { const key: string = irPlacePath(f,f.leases[previous].place,0); if ((projectionKey == key || projectionKey.startsWith(key+".") || key.startsWith(projectionKey+".")) && (f.leases[previous].mode == "ref" || f.leases[i.lease].mode == "ref") && !uses.includes(previous)) issues.push(new IrIssue("IR_INVALID","Préstamos incompatibles sobre el mismo place",i.source)); }
-        active = irLeaseUnion(active,[i.lease]); available = irLeaseUnion(available,[i.lease]);
+    for (let k: number = 0; k < f.blocks[b].instructions.length; k = k+1) {
+      const i: rc<IrInstruction> = f.blocks[b].instructions[k];
+      const uses: number[] = analysis.uses(i); for (const lease of uses) if (!leaseHas(available,lease)) issues.push(new IrIssue("IR_INVALID","Uso de préstamo fuera de su duración CFG",i.source));
+      if (borrowOps.includes(i.op)) {
+        if ((i.lease) < 0 || i.lease >= leases || f.leases[i.lease].value != i.result || f.leases[i.lease].place != i.place) { issues.push(new IrIssue("IR_INVALID","Identidad de préstamo inválida",i.source)); continue; }
+        for (let word: number = 0; word < words; word = word+1) if (active[word] != 0) for (let previous: number = word*31; previous < leases && previous < (word+1)*31; previous = previous+1) if (leaseHas(active,previous) && (f.leases[previous].mode == "ref" || f.leases[i.lease].mode == "ref") && !uses.includes(previous) && overlapping(leasePath(paths,f.leases[previous].place),leasePath(paths,i.place))) issues.push(new IrIssue("IR_INVALID","Préstamos incompatibles sobre el mismo place",i.source));
+        leaseSet(active,i.lease); leaseSet(available,i.lease);
       }
-      if (["store","move","dropRemaining"].includes(i.op) && i.place >= 0) {
-        const projectionKey: string = irPlacePath(f,i.place,0); for (const lease of active) if (lease >= 0 && lease < f.leases.length && !uses.includes(lease)) { const key: string = irPlacePath(f,f.leases[lease].place,0); if (projectionKey == key || projectionKey.startsWith(key+".") || key.startsWith(projectionKey+".")) issues.push(new IrIssue("IR_INVALID","Mutación/move/drop con préstamo activo",i.source)); }
+      if (mutationOps.includes(i.op) && i.place >= 0) {
+        for (let word: number = 0; word < words; word = word+1) if (active[word] != 0) for (let lease: number = word*31; lease < leases && lease < (word+1)*31; lease = lease+1) if (leaseHas(active,lease) && !uses.includes(lease) && overlapping(leasePath(paths,f.leases[lease].place),leasePath(paths,i.place))) issues.push(new IrIssue("IR_INVALID","Mutación/move/drop con préstamo activo",i.source));
       }
-      if (i.op == "endBorrow") { if ((i.lease) < 0 || i.lease >= f.leases.length) issues.push(new IrIssue("IR_INVALID","Fin de préstamo inexistente",i.source)); active = irLeaseRemove(active,i.lease); available = irLeaseRemove(available,i.lease); }
+      if (i.op == "endBorrow") { if ((i.lease) < 0 || i.lease >= leases) issues.push(new IrIssue("IR_INVALID","Fin de préstamo inexistente",i.source)); else { leaseClear(active,i.lease); leaseClear(available,i.lease); } }
     }
-    if (["return","cancel","suspend","trap"].includes(f.blocks[b].terminator) && active.length > 0) issues.push(new IrIssue("IR_INVALID","Salida con préstamos activos",f.blocks[b].source));
+    if (exitOps.includes(f.blocks[b].terminator) && !leaseEmpty(active)) issues.push(new IrIssue("IR_INVALID","Salida con préstamos activos",f.blocks[b].source));
   }
   return issues;
 }
+function leasePath(paths: constRef<string[]>, place: number): string { return place >= 0 && place < paths.length ? paths[place] : "invalid"; }

@@ -26,15 +26,15 @@ function run():void {
   p.typeDefinitions[6].arguments = [5]; p.typeDefinitions[7].arguments = [5];
   p.typeDefinitions[8].arguments = [0]; p.typeDefinitions[9].arguments = [2]; p.typeDefinitions[10].arguments = [2];
   p.typeDefinitions[5].variants = [2];
-  const source = new IrSource("test","hash","test.ets",0,0,1);
-  let f = new IrFunction("caller","caller",1,source); f.values = [3,4,0,7,6];
+  const source: rc<IrSource> = new IrSource("test","hash","test.ets",0,0,1);
+  let f: rc<IrFunction> = new IrFunction("caller","caller",1,source); f.values = [3,4,0,7,6];
   f.places.push(new IrPlace("loan",4,-1,true,source));
-  let deref = new IrPlace("node",2,-1,false,source); deref.kind = "deref"; deref.base = 0; f.places.push(deref);
-  let field = new IrPlace("field",0,-1,false,source); field.kind = "field"; field.base = 1; f.places.push(field);
+  let deref: rc<IrPlace> = new IrPlace("node",2,-1,false,source); deref.kind = "deref"; deref.base = 0; f.places.push(deref);
+  let field: rc<IrPlace> = new IrPlace("field",0,-1,false,source); field.kind = "field"; field.base = 1; f.places.push(field);
   // A dispatch target keeps a mutable receiver: the polymorphic call
   // resolves the concrete handle at runtime. The verifier copies the project,
   // so the dispatch must exist before it is created.
-  let dispatched = new IrFunction("get","get",0,source); dispatched.receiverType = 3; dispatched.parameterTypes = [3]; p.functions.push(dispatched);
+  let dispatched: rc<IrFunction> = new IrFunction("get","get",0,source); dispatched.receiverType = 3; dispatched.parameterTypes = [3]; p.functions.push(dispatched);
   p.dispatches.push(new IrDispatch(5,2,"get",8,p.functions.length-1));
   let v = new IrVerifier(p);
   expect(v.readonlyPlace(f,1),"constRef deref must be readonly");
@@ -42,22 +42,22 @@ function run():void {
   expect(!v.readonlyPlace(f,0),"constRef handle storage is not readonly");
   for (const wrapper of [9,10]) { f.places[0].typeId = wrapper; expect(v.readonlyPlace(f,2),"readonly/constPtr ancestry"); }
   f.places[0].typeId = 4;
-  let borrow = new IrInstruction("borrow",1,4,source); borrow.place = 1;
+  let borrow: rc<IrInstruction> = new IrInstruction("borrow",1,4,source); borrow.place = 1;
   v.instruction(f,borrow); expect(v.issues.length == 0,"readonly reborrow accepted");
   borrow.result = 0; borrow.typeId = 3; v.instruction(f,borrow);
   expect(v.issues.length > 0,"mutable reborrow rejected"); v.issues = [];
-  let address = new IrInstruction("address",0,3,source); address.place = 1;
+  let address: rc<IrInstruction> = new IrInstruction("address",0,3,source); address.place = 1;
   v.instruction(f,address); expect(v.issues.length > 0,"mutable address rejected"); v.issues = [];
   address.result = 1; address.typeId = 4;
   v.instruction(f,address); expect(v.issues.length > 0,"address stays ref-only"); v.issues = [];
-  let store = new IrInstruction("store",-1,-1,source); store.place = 2; store.operands = [2];
+  let store: rc<IrInstruction> = new IrInstruction("store",-1,-1,source); store.place = 2; store.operands = [2];
   v.instruction(f,store); expect(v.issues.length > 0,"projected readonly store rejected"); v.issues = [];
-  let load = new IrInstruction("load",2,0,source); load.place = 2;
+  let load: rc<IrInstruction> = new IrInstruction("load",2,0,source); load.place = 2;
   v.instruction(f,load); expect(v.issues.length == 0,"projected readonly load accepted");
-  let move = new IrInstruction("move",2,0,source); move.place = 2;
+  let move: rc<IrInstruction> = new IrInstruction("move",2,0,source); move.place = 2;
   v.instruction(f,move); expect(v.issues.length > 0,"projected readonly move rejected"); v.issues = [];
   p.typeDefinitions[2].resource = true;
-  let drop = new IrInstruction("dropRemaining",-1,-1,source); drop.place = 1;
+  let drop: rc<IrInstruction> = new IrInstruction("dropRemaining",-1,-1,source); drop.place = 1;
   v.instruction(f,drop); expect(v.issues.length > 0,"readonly drop rejected"); v.issues = [];
   f.places[0].typeId = 3; f.places[0].readOnly = true;
   expect(v.readonlyPlace(f,0),"readonly field storage protected");
@@ -67,12 +67,12 @@ function run():void {
   v.instruction(f,address); expect(v.issues.length == 0,"mutable address accepted");
   expect(irAssignable(p,3,4,0),"exact ref to constRef widening");
   expect(!irAssignable(p,4,3,0),"constRef to ref rejected");
-  let target = new IrFunction("get","get",0,source); target.receiverType = 4; target.parameterTypes = [4]; p.functions.push(target);
+  let target: rc<IrFunction> = new IrFunction("get","get",0,source); target.receiverType = 4; target.parameterTypes = [4]; p.functions.push(target);
   expect(verifyFunctionContracts(p,target).length == 0,"constRef receiver contract accepted");
   target.parameterTypes = [3]; expect(verifyFunctionContracts(p,target).length > 0,"receiver metadata cannot disagree with first parameter"); target.parameterTypes = [4];
   // A dispatch target keeps a mutable receiver: the polymorphic call
   // resolves the concrete handle at runtime.
-  let call = new IrInstruction("interfaceCall",2,0,source); call.signature = 8; call.text = "get"; call.operands = [4];
+  let call: rc<IrInstruction> = new IrInstruction("interfaceCall",2,0,source); call.signature = 8; call.text = "get"; call.operands = [4];
   v.instruction(f,call); expect(v.issues.length == 0,"interface call with mutable dispatch accepted"); v.issues = [];
   call.operands = [3];
   v.instruction(f,call); expect(v.issues.length > 0,"interface call must use a mutable receiver"); v.issues = [];

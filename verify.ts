@@ -6,22 +6,38 @@ import { IrSource, IrIssue, IrProject, IrFunction, IrInstruction } from "./model
 import { numericType, primitiveType, nativeNumericLiteral, nativeInteger64, nativeUnaryPromotion, nativeBinaryPromotion } from "../checker/index";
 import { irNumericWidth, irNumericKind, irNumericSigned, irNumericConstant } from "./type-traits";
 import { verifyOwnershipRoutes } from "./verify-ownership";
+import { IrTypeFacts } from "./borrows";
 import { verifyBorrowRoutes } from "./verify-borrows";
-import { irPlacePath, irInitialPlace } from "./verify-memory";
+import { irPlacePaths, irInitialPlace } from "./verify-memory";
 import { irAssignable, irElement, verifyShapeInstruction } from "./verify-shapes";
 
+// Fuera de instruction(): un array literal se construye en cada evaluación.
+const accessOps: string[] = ["store","load","address","move","borrow","dropRemaining"];
+const shapeOps: string[] = ["aggregate","record","property","extractIndex","emptyRecord","collection","isPresent","unwrap","typeTag","typeTest","iterator","iterHasNext","iterNext","some","result","variant"];
+const placeOps: string[] = ["load","store","address","move","borrow","dropRemaining","iterator"];
+const mutatingOps: string[] = ["store","move","dropRemaining"];
 class IrPredecessors {
   blocks: number[];
   constructor() { this.blocks = []; }
 }
 export class IrFacts {
-  reachable: boolean; dominators: boolean[]; initialized: boolean[];
-  constructor(blocks: number, places: number) { this.reachable = false; this.dominators = []; this.initialized = []; for (let i: number = 0; i < blocks; i = i+1) this.dominators.push(true); for (let i: number = 0; i < places; i = i+1) this.initialized.push(true); }
+  // initialized solo tiene los places seguidos (IrVerifier.slots).
+  reachable: boolean; initialized: boolean[];
+  constructor(tracked: number) { this.reachable = false; this.initialized = []; for (let i: number = 0; i < tracked; i = i+1) this.initialized.push(true); }
 }
 export class IrVerifier {
-  project: IrProject; issues: IrIssue[]; definitions: number[]; positions: number[]; facts: IrFacts[]; placePaths: string[];
-  constructor(project: IrProject) { this.project = project; this.issues = []; this.definitions = []; this.positions = []; this.facts = []; this.placePaths = []; }
-  error(source: IrSource, message: string): void { this.issues.push(new IrIssue("IR_INVALID",message,source)); }
+  project: IrProject; issues: IrIssue[]; definitions: number[]; positions: number[]; facts: IrFacts[]; placePaths: string[]; typeFacts: rc<IrTypeFacts>;
+  // Dominancia: intervalos del recorrido del árbol de dominadores (-1 = inalcanzable).
+  domIn: number[]; domOut: number[];
+  // Inicialización: solo se siguen los places que pueden no estar inicializados.
+  // slots[p] es su posición (o -1 = siempre inicializado), below/above los places
+  // de su mismo grupo contenidos en él o que lo contienen (se calculan al usarlos).
+  slots: number[]; slotPlaces: number[]; groups: number[][]; groupOf: number[]; children: number[][]; below: number[][]; related: number[][]; belowReady: boolean[];
+  constructor(project: IrProject) {
+    this.typeFacts = new IrTypeFacts(project.types); this.project = project; this.issues = []; this.definitions = []; this.positions = []; this.facts = []; this.placePaths = []; this.domIn = []; this.domOut = [];
+    this.slots = []; this.slotPlaces = []; this.groups = []; this.groupOf = []; this.children = []; this.below = []; this.related = []; this.belowReady = [];
+  }
+  error(source: rc<IrSource>, message: string): void { this.issues.push(new IrIssue("IR_INVALID",message,source)); }
   nativeBinding(f: constRef<IrFunction>): boolean {
     for (const annotation of this.project.annotations) {
       if (annotation.name == "cpp_native" && annotation.target.moduleId == f.source.moduleId && annotation.target.node == f.source.node) return true;
@@ -31,12 +47,12 @@ export class IrVerifier {
   typeId(id: number): boolean { return id >= 0 && id < this.project.types.length; }
   value(f: constRef<IrFunction>, id: number): boolean { return id >= 0 && id < f.values.length; }
   operandType(f: constRef<IrFunction>, id: number): string { return this.value(f,id) && this.typeId(f.values[id]) ? this.project.types[f.values[id]] : "!invalid"; }
-  use(f: constRef<IrFunction>, value: number, block: number, position: number, source: IrSource): void {
+  use(f: constRef<IrFunction>, value: number, block: number, position: number, source: rc<IrSource>): void {
     if (!this.value(f,value)) { this.error(source,"Valor inexistente"); return; }
     const definition: number = this.definitions[value];
     if (definition < 0) { this.error(source,"Valor sin definición"); return; }
     if (definition == block) { if (this.positions[value] >= position) this.error(source,"Uso antes de definición"); }
-    else if (this.facts[block].reachable && !this.facts[block].dominators[definition]) this.error(source,"Definición no domina el uso");
+    else if (this.facts[block].reachable && !this.dominates(definition,block)) this.error(source,"Definición no domina el uso");
   }
   readonlyPlace(f: constRef<IrFunction>, place: number): boolean {
     // Field readonly is shallow; const views restrict all inline projections.
@@ -59,10 +75,10 @@ export class IrVerifier {
     const resultType: string = this.typeId(i.typeId) ? this.project.types[i.typeId] : "!invalid";
     const a: string = i.operands.length > 0 ? this.operandType(f,i.operands[0]) : "";
     const b: string = i.operands.length > 1 ? this.operandType(f,i.operands[1]) : "";
-    if (["store","load","address","move","borrow","dropRemaining"].includes(i.op)) {
+    if (accessOps.includes(i.op)) {
       if ((i.place) < 0 || i.place >= f.places.length) { this.error(i.source,"Place inexistente"); return; }
       const mutableBorrow: boolean = i.op == "address" || (i.op == "borrow" && this.typeId(i.typeId) && this.project.typeDefinitions[i.typeId].kind == "ref");
-      if ((mutableBorrow || ["store","move","dropRemaining"].includes(i.op)) && this.readonlyPlace(f,i.place)) this.error(i.source,"Mutación/préstamo mutable a través de un place readonly");
+      if ((mutableBorrow || mutatingOps.includes(i.op)) && this.readonlyPlace(f,i.place)) this.error(i.source,"Mutación/préstamo mutable a través de un place readonly");
       if (i.op == "move" && (i.operands.length != 0 || !hasResult || i.typeId != f.places[i.place].typeId)) this.error(i.source,"Move incompatible");
       if (i.op == "borrow" && (i.operands.length != 0 || !hasResult || !["ref","constRef"].includes(this.project.typeDefinitions[i.typeId].kind) || this.project.typeDefinitions[i.typeId].arguments[0] != f.places[i.place].typeId)) this.error(i.source,"Borrow incompatible");
       if (i.op == "dropRemaining" && (i.operands.length != 0 || hasResult || i.typeId != -1 || !this.project.typeDefinitions[f.places[i.place].typeId].resource)) this.error(i.source,"Drop incompatible");
@@ -70,7 +86,7 @@ export class IrVerifier {
       if (i.op == "address" && (i.operands.length != 0 || !hasResult || this.project.typeDefinitions[i.typeId].kind != "ref" || this.project.typeDefinitions[i.typeId].arguments[0] != f.places[i.place].typeId)) this.error(i.source,"Address incompatible");
       if (i.op == "load" && (i.operands.length != 0 || !hasResult || i.typeId != f.places[i.place].typeId)) this.error(i.source,"Load incompatible");
       if (i.op == "store" && (i.operands.length != 1 || hasResult || i.typeId != -1 || !this.value(f,i.operands[0]) || f.values[i.operands[0]] != f.places[i.place].typeId)) this.error(i.source,"Store incompatible");
-    } else if (["aggregate","record","property","extractIndex","emptyRecord","collection","isPresent","unwrap","typeTag","typeTest","iterator","iterHasNext","iterNext","some","result","variant"].includes(i.op)) {
+    } else if (shapeOps.includes(i.op)) {
       const message: string = verifyShapeInstruction(this.project,f,i); if (message != "") this.error(i.source,message);
     } else if (i.op == "constant") {
       if (!hasResult || i.operands.length != 0 || (!primitiveType(resultType) && this.project.typeDefinitions[i.typeId].kind != "enum") || resultType == "void") this.error(i.source,"Constante inválida");
@@ -159,22 +175,85 @@ export class IrVerifier {
       if (!["print","write","printError","writeError"].includes(i.text) || resultType != "void" || hasResult) this.error(i.source,"Intrínseco sin contrato");
       for (const operand of i.operands) if (this.operandType(f,operand) == "!invalid" || this.operandType(f,operand) == "void") this.error(i.source,"Argumento intrínseco inválido");
     } else this.error(i.source,"Opcode desconocido: "+i.op);
-    if (!["load","store","address","move","borrow","dropRemaining","iterator"].includes(i.op) && i.place != -1) this.error(i.source,"Place inesperado");
+    if (!placeOps.includes(i.op) && i.place != -1) this.error(i.source,"Place inesperado");
     if (i.op != "call" && i.op != "taskCreate" && i.op != "backendEscape" && i.op != "closure" && i.callee != -1) this.error(i.source,"Callee inesperado");
   }
-  updateInitialization(f: constRef<IrFunction>, i: constRef<IrInstruction>, initialized: boolean[]): boolean[] {
-    if ((i.place) < 0 || i.place >= f.places.length) return initialized;
-    const projectionKey: string = this.placePaths[i.place];
-    if (i.op == "store") {
-      for (let p: number = 0; p < f.places.length; p = p+1) { const key: string = this.placePaths[p]; if (key == projectionKey || key.startsWith(projectionKey+".")) initialized[p] = true; }
-      let parent: number = f.places[i.place].base;
-      while (parent >= 0) { let all: boolean = true; for (let p: number = 0; p < f.places.length; p = p+1) if (f.places[p].base == parent && !initialized[p]) all = false; if (all) initialized[parent] = true; parent = f.places[parent].base; }
+  dominates(definition: number, block: number): boolean {
+    return this.domIn[definition] >= 0 && this.domIn[block] >= 0 && this.domIn[definition] <= this.domIn[block] && this.domOut[block] <= this.domOut[definition];
+  }
+  // Árbol de dominadores (Cooper, Harvey y Kennedy) sobre los bloques alcanzables.
+  dominance(f: constRef<IrFunction>): void {
+    const count: number = f.blocks.length; let order: number[] = []; let rank: number[] = []; let idom: number[] = []; let next: number[] = []; let seen: boolean[] = []; let predecessors: number[][] = [];
+    for (let b: number = 0; b < count; b = b+1) { rank.push(-1); idom.push(-1); next.push(0); seen.push(false); predecessors.push([]); this.domIn.push(-1); this.domOut.push(-1); }
+    for (let b: number = 0; b < count; b = b+1) for (const target of f.blocks[b].targets) if (target >= 0 && target < count) predecessors[target].push(b);
+    let stack: number[] = [0]; seen[0] = true;
+    while (stack.length > 0) {
+      const b: number = stack[stack.length-1];
+      if (next[b] < f.blocks[b].targets.length) { const target: number = f.blocks[b].targets[next[b]]; next[b] = next[b]+1; if (target >= 0 && target < count && !seen[target]) { seen[target] = true; stack.push(target); } }
+      else { rank[b] = order.length; order.push(b); stack.pop(); }
     }
-    if (i.op == "dropRemaining" || (i.op == "move" && this.project.typeDefinitions[f.places[i.place].typeId].resource)) for (let p: number = 0; p < f.places.length; p = p+1) { const key: string = this.placePaths[p]; if (key == projectionKey || key.startsWith(projectionKey+".") || projectionKey.startsWith(key+".")) initialized[p] = false; }
-    return initialized;
+    idom[0] = 0; let changed: boolean = true;
+    while (changed) {
+      changed = false;
+      for (let at: number = order.length-2; at >= 0; at = at-1) {
+        const b: number = order[at]; let found: number = -1;
+        for (const predecessor of predecessors[b]) if (seen[predecessor] && idom[predecessor] >= 0) {
+          if (found < 0) found = predecessor;
+          else { let other: number = predecessor; while (found != other) { while (rank[found] < rank[other]) found = idom[found]; while (rank[other] < rank[found]) other = idom[other]; } }
+        }
+        if (found != idom[b]) { idom[b] = found; changed = true; }
+      }
+    }
+    let owned: number[][] = []; for (let b: number = 0; b < count; b = b+1) { owned.push([]); next[b] = 0; }
+    for (const b of order) if (b != 0) owned[idom[b]].push(b);
+    let clock: number = 0; stack = [0]; this.domIn[0] = 0;
+    while (stack.length > 0) {
+      const b: number = stack[stack.length-1];
+      if (next[b] < owned[b].length) { const child: number = owned[b][next[b]]; next[b] = next[b]+1; clock = clock+1; this.domIn[child] = clock; stack.push(child); }
+      else { this.domOut[b] = clock; stack.pop(); }
+    }
+  }
+  // Grupos de places con la misma raíz y cuáles hay que seguir.
+  trackPlaces(f: constRef<IrFunction>): void {
+    this.slots = []; this.slotPlaces = []; this.groups = []; this.groupOf = []; this.children = []; this.below = []; this.related = []; this.belowReady = [];
+    let tracked: boolean[] = [];
+    for (let p: number = 0; p < f.places.length; p = p+1) {
+      let root: number = p; let steps: number = 0;
+      while (f.places[root].base >= 0 && f.places[root].base < root && steps < f.places.length) { root = f.places[root].base; steps = steps+1; }
+      this.slots.push(-1); this.groups.push([]); this.groupOf.push(root); this.children.push([]); this.below.push([]); this.related.push([]); this.belowReady.push(false);
+      tracked.push(!irInitialPlace(f,p));
+      this.groups[root].push(p); if (f.places[p].base >= 0 && f.places[p].base < p) this.children[f.places[p].base].push(p);
+    }
+    for (let b: number = 0; b < f.blocks.length; b = b+1) for (let at: number = 0; at < f.blocks[b].instructions.length; at = at+1) {
+      const place: number = f.blocks[b].instructions[at].place;
+      if (place >= 0 && place < f.places.length && (f.blocks[b].instructions[at].op == "move" || f.blocks[b].instructions[at].op == "dropRemaining")) tracked[this.groupOf[place]] = true;
+    }
+    for (let p: number = 0; p < f.places.length; p = p+1) if (tracked[this.groupOf[p]]) { this.slots[p] = this.slotPlaces.length; this.slotPlaces.push(p); }
+  }
+  relate(p: number): void {
+    if (this.belowReady[p]) return;
+    this.belowReady[p] = true; const projectionKey: string = this.placePaths[p];
+    for (const other of this.groups[this.groupOf[p]]) {
+      const key: string = this.placePaths[other];
+      if (key == projectionKey || key.startsWith(projectionKey+".")) { this.below[p].push(other); this.related[p].push(other); }
+      else if (projectionKey.startsWith(key+".")) this.related[p].push(other);
+    }
+  }
+  updateInitialization(f: constRef<IrFunction>, i: constRef<IrInstruction>, initialized: ref<boolean[]>): void {
+    const place: number = i.place;
+    if (place < 0 || place >= f.places.length || this.slots[place] < 0) return;
+    if (i.op == "store") {
+      if (this.groups[this.groupOf[place]].length == 1) { initialized[this.slots[place]] = true; return; }
+      this.relate(place);
+      for (const p of this.below[place]) initialized[this.slots[p]] = true;
+      let parent: number = f.places[place].base;
+      let steps: number = 0;
+      while (parent >= 0 && parent < f.places.length && this.slots[parent] >= 0 && steps < f.places.length) { steps = steps+1; let all: boolean = true; for (const p of this.children[parent]) if (!initialized[this.slots[p]]) all = false; if (all) initialized[this.slots[parent]] = true; parent = f.places[parent].base; }
+    }
+    if (i.op == "dropRemaining" || (i.op == "move" && this.project.typeDefinitions[f.places[place].typeId].resource)) { this.relate(place); for (const p of this.related[place]) initialized[this.slots[p]] = false; }
   }
   functionBody(f: constRef<IrFunction>): void {
-    this.definitions = []; this.positions = []; this.facts = []; this.placePaths = [];
+    this.definitions = []; this.positions = []; this.facts = []; this.placePaths = []; this.domIn = []; this.domOut = [];
     if (!this.typeId(f.returns) || f.blocks.length == 0) { this.error(f.source,"Función sin entrada/tipo de retorno"); return; }
     for (const typeId of f.values) { if (!this.typeId(typeId) || this.project.types[typeId] == "void") this.error(f.source,"Tipo de valor inválido"); this.definitions.push(-1); this.positions.push(-1); }
     let parameter: number = 0;
@@ -197,7 +276,6 @@ export class IrVerifier {
     }
     if (parameter != f.parameterTypes.length) this.error(f.source,"Faltan places de parámetros");
     for (let b: number = 0; b < f.blocks.length; b = b+1) {
-      this.facts.push(new IrFacts(f.blocks.length,f.places.length));
       for (let at: number = 0; at < f.blocks[b].instructions.length; at = at+1) {
         if (f.blocks[b].instructions[at].result >= 0 && this.value(f,f.blocks[b].instructions[at].result)) {
           if (this.definitions[f.blocks[b].instructions[at].result] >= 0) this.error(f.blocks[b].instructions[at].source,"Resultado definido más de una vez");
@@ -212,38 +290,35 @@ export class IrVerifier {
     let predecessors: IrPredecessors[] = [];
     for (let b: number = 0; b < f.blocks.length; b = b+1) predecessors.push(new IrPredecessors());
     for (let b: number = 0; b < f.blocks.length; b = b+1) for (const target of f.blocks[b].targets) if (target >= 0 && target < f.blocks.length) predecessors[target].blocks.push(b);
-    for (let p: number = 0; p < f.places.length; p = p+1) this.placePaths.push(irPlacePath(f,p,0));
-    this.facts[0].reachable = true; let changed: boolean = true;
-    while (changed) { changed = false; for (let b: number = 0; b < f.blocks.length; b = b+1) if (this.facts[b].reachable) for (const target of f.blocks[b].targets) if (target >= 0 && target < f.blocks.length && !this.facts[target].reachable) { this.facts[target].reachable = true; changed = true; } }
-    // Greatest fixed point: must-dominance and must-initialization at block exit.
-    changed = true;
+    this.trackPlaces(f); let paths: string[] = irPlacePaths(f); this.placePaths = paths;
+    for (let b: number = 0; b < f.blocks.length; b = b+1) this.facts.push(new IrFacts(this.slotPlaces.length));
+    this.dominance(f); for (let b: number = 0; b < f.blocks.length; b = b+1) this.facts[b].reachable = this.domIn[b] >= 0;
+    // Punto fijo mayor: inicializado con seguridad a la salida de cada bloque.
+    // Un bloque solo se repite si ha cambiado alguno de sus predecesores.
+    let dirty: boolean[] = []; for (let b: number = 0; b < f.blocks.length; b = b+1) dirty.push(true);
+    let entry: boolean[] = []; for (const p of this.slotPlaces) entry.push(irInitialPlace(f,p));
+    let changed: boolean = true;
     while (changed) {
       changed = false;
-      for (let b: number = 0; b < f.blocks.length; b = b+1) if (this.facts[b].reachable) {
-        let dom: boolean[] = []; let init: boolean[] = [];
-        for (let d: number = 0; d < f.blocks.length; d = d+1) dom.push(b == 0 ? d == 0 : true);
-        for (let p: number = 0; p < f.places.length; p = p+1) init.push(b == 0 ? irInitialPlace(f,p) : true);
-        if (b != 0) for (const predecessor of predecessors[b].blocks) if (this.facts[predecessor].reachable) {
-          for (let d: number = 0; d < dom.length; d = d+1) dom[d] = dom[d] && this.facts[predecessor].dominators[d];
-          for (let p: number = 0; p < init.length; p = p+1) init[p] = init[p] && this.facts[predecessor].initialized[p];
-        }
-        dom[b] = true;
-        for (let at: number = 0; at < f.blocks[b].instructions.length; at = at+1) if (f.blocks[b].instructions[at].op == "store" || f.blocks[b].instructions[at].op == "move" || f.blocks[b].instructions[at].op == "dropRemaining") init = this.updateInitialization(f,f.blocks[b].instructions[at],init);
-        for (let d: number = 0; d < dom.length; d = d+1) if (dom[d] != this.facts[b].dominators[d]) { this.facts[b].dominators[d] = dom[d]; changed = true; }
-        for (let p: number = 0; p < init.length; p = p+1) if (init[p] != this.facts[b].initialized[p]) { this.facts[b].initialized[p] = init[p]; changed = true; }
+      for (let b: number = 0; b < f.blocks.length; b = b+1) if (dirty[b] && this.facts[b].reachable) {
+        dirty[b] = false; let init: boolean[] = entry;
+        if (b != 0) { for (let p: number = 0; p < init.length; p = p+1) init[p] = true; for (const predecessor of predecessors[b].blocks) if (this.facts[predecessor].reachable) for (let p: number = 0; p < init.length; p = p+1) if (!this.facts[predecessor].initialized[p]) init[p] = false; }
+        for (let at: number = 0; at < f.blocks[b].instructions.length; at = at+1) if (f.blocks[b].instructions[at].op == "store" || f.blocks[b].instructions[at].op == "move" || f.blocks[b].instructions[at].op == "dropRemaining") this.updateInitialization(f,f.blocks[b].instructions[at],init);
+        let different: boolean = false;
+        for (let p: number = 0; p < init.length; p = p+1) if (init[p] != this.facts[b].initialized[p]) { this.facts[b].initialized[p] = init[p]; different = true; }
+        if (different) { changed = true; for (const target of f.blocks[b].targets) if (target >= 0 && target < f.blocks.length) dirty[target] = true; }
       }
     }
     for (let b: number = 0; b < f.blocks.length; b = b+1) {
-      let initialized: boolean[] = [];
-      for (let p: number = 0; p < f.places.length; p = p+1) initialized.push(b == 0 ? irInitialPlace(f,p) : true);
-      if (b != 0) for (const predecessor of predecessors[b].blocks) if (this.facts[predecessor].reachable) for (let p: number = 0; p < initialized.length; p = p+1) initialized[p] = initialized[p] && this.facts[predecessor].initialized[p];
+      let initialized: boolean[] = entry;
+      if (b != 0) { for (let p: number = 0; p < initialized.length; p = p+1) initialized[p] = true; for (const predecessor of predecessors[b].blocks) if (this.facts[predecessor].reachable) for (let p: number = 0; p < initialized.length; p = p+1) if (!this.facts[predecessor].initialized[p]) initialized[p] = false; }
       for (let at: number = 0; at < f.blocks[b].instructions.length; at = at+1) {
         this.instruction(f,f.blocks[b].instructions[at]); for (const value of f.blocks[b].instructions[at].operands) this.use(f,value,b,at,f.blocks[b].instructions[at].source);
-        if (f.blocks[b].instructions[at].place >= 0 && (f.blocks[b].instructions[at].place) < initialized.length) {
+        if (f.blocks[b].instructions[at].place >= 0 && (f.blocks[b].instructions[at].place) < f.places.length) {
           let root: number = f.blocks[b].instructions[at].place; let steps: number = 0;
           while (f.places[root].base >= 0 && (f.places[root].base) < root && steps < f.places.length) { if (f.places[root].index >= 0) this.use(f,f.places[root].index,b,at,f.blocks[b].instructions[at].source); root = f.places[root].base; steps = steps+1; }
-          if (f.blocks[b].instructions[at].op != "dropRemaining" && f.blocks[b].instructions[at].op != "store" && this.facts[b].reachable && !initialized[f.blocks[b].instructions[at].place]) this.error(f.blocks[b].instructions[at].source,"Load de place sin inicializar en todas las rutas");
-          if (f.blocks[b].instructions[at].op == "store" || f.blocks[b].instructions[at].op == "move" || f.blocks[b].instructions[at].op == "dropRemaining") initialized = this.updateInitialization(f,f.blocks[b].instructions[at],initialized);
+          if (f.blocks[b].instructions[at].op != "dropRemaining" && f.blocks[b].instructions[at].op != "store" && this.facts[b].reachable && this.slots[f.blocks[b].instructions[at].place] >= 0 && !initialized[this.slots[f.blocks[b].instructions[at].place]]) this.error(f.blocks[b].instructions[at].source,"Load de place sin inicializar en todas las rutas");
+          if (f.blocks[b].instructions[at].op == "store" || f.blocks[b].instructions[at].op == "move" || f.blocks[b].instructions[at].op == "dropRemaining") this.updateInitialization(f,f.blocks[b].instructions[at],initialized);
         }
       }
       if (f.blocks[b].terminator == "suspend") {
@@ -260,8 +335,8 @@ export class IrVerifier {
     for (const definition of this.definitions) if (definition < 0) this.error(f.source,"Temporal sin definición");
   }
   bodies(start: number, end: number, routes: ref<IrIssue[]>): void {
-    for (let at: number = start; at < end; at = at+1) { const fn: number = at; for (const contract of this.project.functions[fn].effectContracts) if (contract < 0 || contract >= this.project.effectContracts.length || this.project.effectContracts[contract].source.moduleId != this.project.functions[fn].source.moduleId || this.project.effectContracts[contract].source.node != this.project.functions[fn].source.node) this.error(this.project.functions[fn].source,"Contrato de función inexistente"); if (!this.nativeBinding(this.project.functions[fn])) { const f: IrFunction = this.project.functions[fn]; this.functionBody(f); } } // copia: #346
-    for (let at: number = start; at < end; at = at+1) { if (this.nativeBinding(this.project.functions[at])) continue; for (const issue of verifyBorrowRoutes(this.project,this.project.functions[at])) routes.push(issue); for (const issue of verifyOwnershipRoutes(this.project,this.project.functions[at])) routes.push(issue); }
+    for (let at: number = start; at < end; at = at+1) { const fn: number = at; for (const contract of this.project.functions[fn].effectContracts) if (contract < 0 || contract >= this.project.effectContracts.length || this.project.effectContracts[contract].source.moduleId != this.project.functions[fn].source.moduleId || this.project.effectContracts[contract].source.node != this.project.functions[fn].source.node) this.error(this.project.functions[fn].source,"Contrato de función inexistente"); if (!this.nativeBinding(this.project.functions[fn])) { const f: rc<IrFunction> = this.project.functions[fn]; this.functionBody(f); } } // copia: #346
+    for (let at: number = start; at < end; at = at+1) { if (this.nativeBinding(this.project.functions[at])) continue; for (const issue of verifyBorrowRoutes(this.project,this.project.functions[at],this.typeFacts)) routes.push(issue); for (const issue of verifyOwnershipRoutes(this.project,this.project.functions[at])) routes.push(issue); }
   }
   parallelBodies(routes: ref<IrIssue[]>): boolean {
     const functions: number = this.project.functions.length; const jobs: number = Math.min(analysisJobs(),functions);
@@ -313,7 +388,7 @@ export class IrVerifier {
     for (const d of this.project.dispatches) {
       const key: string = numberToString(d.interfaceType)+":"+numberToString(d.concreteType)+":"+d.name+":"+numberToString(d.signature);
       if (dispatchKeys.includes(key)) this.error(new IrSource("","","",-1,0,0),"Dispatch duplicado"); dispatchKeys.push(key);
-      const source = new IrSource("","","",-1,0,0);
+      const source: rc<IrSource> = new IrSource("","","",-1,0,0);
       if (!this.typeId(d.interfaceType) || !this.typeId(d.concreteType) || !this.typeId(d.signature) || (d.callee) < 0 || d.callee >= this.project.functions.length) this.error(source,"Identidad de dispatch inválida");
       else {
         const target = this.project.functions[d.callee]; const signature = this.project.typeDefinitions[d.signature];
@@ -335,7 +410,7 @@ export class IrVerifier {
     let routes: IrIssue[] = [];
     if (!this.parallelBodies(routes)) { routes = []; this.bodies(0,this.project.functions.length,routes); }
     if (this.issues.length == 0) for (const issue of routes) this.issues.push(issue);
-    const source = new IrSource("","","",-1,0,0);
+    const source: rc<IrSource> = new IrSource("","","",-1,0,0);
     let initializers: number[] = [];
     for (const module of this.project.modules) {
       if ((module.initializer) < 0 || module.initializer >= this.project.functions.length) this.error(new IrSource(module.id,module.sourceHash,module.file,-1,0,0),"Inicializador inexistente");
@@ -367,7 +442,7 @@ function issueLine(kind: string, issue: constRef<IrIssue>): string {
 function parseIssueLine(line: string): IrIssue {
   const f: string[] = line.split("\t");
   if (f.length != 12) return new IrIssue("IR_INVALID","Incidencia de verificación ilegible",new IrSource("","","",-1,0,0));
-  let source: IrSource = new IrSource(unescapeField(f[3]),unescapeField(f[4]),unescapeField(f[5]),parseInt(f[6]),parseInt(f[7]),parseInt(f[8]));
+  let source: rc<IrSource> = new IrSource(unescapeField(f[3]),unescapeField(f[4]),unescapeField(f[5]),parseInt(f[6]),parseInt(f[7]),parseInt(f[8]));
   source.generatedId = unescapeField(f[9]); source.generatedStart = parseInt(f[10]); source.generatedEnd = parseInt(f[11]);
   return new IrIssue(unescapeField(f[1]),unescapeField(f[2]),source);
 }

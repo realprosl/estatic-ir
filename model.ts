@@ -1,15 +1,17 @@
 // Backend-independent identities. All indices belong to this IR project/function.
 export class IrSource {
+  // Su texto en ets-ir-2: los orígenes se comparten entre instrucciones.
+  wire: string;
   generatedId: string; generatedStart: number; generatedEnd: number;
   moduleId: string; sourceHash: string; file: string; node: number; start: number; end: number;
   constructor(moduleId: string, sourceHash: string, file: string, node: number, start: number, end: number) {
-    this.generatedId = ""; this.generatedStart = -1; this.generatedEnd = -1; this.moduleId = moduleId; this.sourceHash = sourceHash; this.file = file; this.node = node; this.start = start; this.end = end;
+    this.wire = ""; this.generatedId = ""; this.generatedStart = -1; this.generatedEnd = -1; this.moduleId = moduleId; this.sourceHash = sourceHash; this.file = file; this.node = node; this.start = start; this.end = end;
   }
 }
 export class IrPlace {
   name: string; kind: string; base: number; index: number; field: number; readOnly: boolean;
-  symbolId: string; typeId: number; global: number; parameter: boolean; source: IrSource;
-  constructor(symbolId: string, typeId: number, global: number, parameter: boolean, source: IrSource) {
+  symbolId: string; typeId: number; global: number; parameter: boolean; source: rc<IrSource>;
+  constructor(symbolId: string, typeId: number, global: number, parameter: boolean, source: rc<IrSource>) {
     this.name = ""; this.kind = "local"; this.base = -1; this.index = -1; this.field = -1; this.readOnly = false;
     this.symbolId = symbolId; this.typeId = typeId; this.global = global; this.parameter = parameter; this.source = source;
   }
@@ -18,15 +20,15 @@ export class IrInstruction {
   continuation: number;
   lease: number; contract: number;
   names: string[]; signature: number; effects: string[];
-  op: string; result: number; typeId: number; operands: number[]; place: number; callee: number; text: string; source: IrSource;
-  constructor(op: string, result: number, typeId: number, source: IrSource) {
+  op: string; result: number; typeId: number; operands: number[]; place: number; callee: number; text: string; source: rc<IrSource>;
+  constructor(op: string, result: number, typeId: number, source: rc<IrSource>) {
     this.continuation = -1; this.lease = -1; this.contract = -1; this.names = []; this.signature = -1; this.effects = [];
     this.op = op; this.result = result; this.typeId = typeId; this.operands = []; this.place = -1; this.callee = -1; this.text = ""; this.source = source;
   }
 }
 export class IrBlock {
-  instructions: IrInstruction[]; terminator: string; value: number; targets: number[]; source: IrSource;
-  constructor(source: IrSource) { this.instructions = []; this.terminator = ""; this.value = -1; this.targets = []; this.source = source; }
+  instructions: rc<IrInstruction>[]; terminator: string; value: number; targets: number[]; source: rc<IrSource>;
+  constructor(source: rc<IrSource>) { this.instructions = []; this.terminator = ""; this.value = -1; this.targets = []; this.source = source; }
 }
 export class IrFunction {
   effectContracts: number[];
@@ -37,8 +39,8 @@ export class IrFunction {
   captureSymbols: string[]; captureTypes: number[]; captureModes: string[]; asynchronous: boolean; bodyReturns: number;
   // #240: function* (corutina que hace yield; devuelve Generator<T>).
   generator: boolean;
-  name: string; symbolId: string; returns: number; parameterTypes: number[]; places: IrPlace[]; values: number[]; blocks: IrBlock[]; source: IrSource;
-  constructor(name: string, symbolId: string, returns: number, source: IrSource) {
+  name: string; symbolId: string; returns: number; parameterTypes: number[]; places: rc<IrPlace>[]; values: number[]; blocks: rc<IrBlock>[]; source: rc<IrSource>;
+  constructor(name: string, symbolId: string, returns: number, source: rc<IrSource>) {
     this.effectContracts = []; this.frameValues = []; this.framePlaces = []; this.leases = []; this.receiverType = -1; this.signature = ""; this.substitutionFrom = []; this.substitutionTo = []; this.captureSymbols = []; this.captureTypes = []; this.captureModes = []; this.asynchronous = false; this.generator = false; this.bodyReturns = returns;
     this.name = name; this.symbolId = symbolId; this.returns = returns; this.parameterTypes = []; this.places = []; this.values = []; this.blocks = []; this.source = source;
   }
@@ -48,15 +50,15 @@ export class IrModule {
   constructor(id: string, sourceHash: string, file: string, initializer: number) { this.id = id; this.sourceHash = sourceHash; this.file = file; this.initializer = initializer; this.finalizer = -1; }
 }
 export class IrIssue {
-  code: string; message: string; source: IrSource;
-  constructor(code: string, message: string, source: IrSource) { this.code = code; this.message = message; this.source = source; }
+  code: string; message: string; source: rc<IrSource>;
+  constructor(code: string, message: string, source: rc<IrSource>) { this.code = code; this.message = message; this.source = source; }
 }
 export class IrProject {
   dispatches: IrDispatch[];
   effectContracts: IrEffectContract[]; annotations: IrAnnotation[];
   runtimeContracts: IrRuntimeContract[];
-  typeDefinitions: IrType[]; finalizationOrder: number[];
-  types: string[]; modules: IrModule[]; globals: IrPlace[]; functions: IrFunction[]; initializationOrder: number[]; entry: number; diagnostics: IrIssue[]; success: boolean;
+  typeDefinitions: rc<IrType>[]; finalizationOrder: number[];
+  types: string[]; modules: IrModule[]; globals: rc<IrPlace>[]; functions: rc<IrFunction>[]; initializationOrder: number[]; entry: number; diagnostics: IrIssue[]; success: boolean;
   constructor() { this.dispatches = []; this.effectContracts = []; this.annotations = []; this.runtimeContracts = []; this.typeDefinitions = []; this.finalizationOrder = []; this.types = []; this.modules = []; this.globals = []; this.functions = []; this.initializationOrder = []; this.entry = -1; this.diagnostics = []; this.success = false; }
 }
 
@@ -91,16 +93,16 @@ export class IrLease {
 
 // Frontend effect obligations use persistent symbol IDs, never binder indices.
 export class IrEffectBorrow {
-  source: IrSource; callback: string; root: string; mode: string;
-  constructor(source: IrSource, callback: string, root: string, mode: string) { this.source = source; this.callback = callback; this.root = root; this.mode = mode; }
+  source: rc<IrSource>; callback: string; root: string; mode: string;
+  constructor(source: rc<IrSource>, callback: string, root: string, mode: string) { this.source = source; this.callback = callback; this.root = root; this.mode = mode; }
 }
 export class IrEffectContract {
-  source: IrSource; phase: string; creation: number; callees: number[];
+  source: rc<IrSource>; phase: string; creation: number; callees: number[];
   parameters: string[]; reads: string[]; writes: string[]; moves: string[]; invokes: string[]; retains: string[]; returned: string[];
   borrows: IrEffectBorrow[]; unknown: boolean; recursive: boolean; external: boolean;
-  constructor(source: IrSource) { this.source = source; this.phase = "body"; this.creation = -1; this.callees = []; this.parameters = []; this.reads = []; this.writes = []; this.moves = []; this.invokes = []; this.retains = []; this.returned = []; this.borrows = []; this.unknown = false; this.recursive = false; this.external = false; }
+  constructor(source: rc<IrSource>) { this.source = source; this.phase = "body"; this.creation = -1; this.callees = []; this.parameters = []; this.reads = []; this.writes = []; this.moves = []; this.invokes = []; this.retains = []; this.returned = []; this.borrows = []; this.unknown = false; this.recursive = false; this.external = false; }
 }
 export class IrAnnotation {
-  source: IrSource; target: IrSource; name: string; arguments: string[];
-  constructor(source: IrSource, target: IrSource, name: string, arguments: string[]) { this.source = source; this.target = target; this.name = name; this.arguments = arguments; }
+  source: rc<IrSource>; target: rc<IrSource>; name: string; arguments: string[];
+  constructor(source: rc<IrSource>, target: rc<IrSource>, name: string, arguments: string[]) { this.source = source; this.target = target; this.name = name; this.arguments = arguments; }
 }

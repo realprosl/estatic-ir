@@ -1,6 +1,6 @@
 import {profileBegin,profileEnd} from "../analysis/index";
 import { IrDispatch, IrCleanupScope, IrRuntimeContract, IrType, IrSource, IrPlace, IrInstruction, IrBlock, IrFunction, IrModule, IrIssue, IrProject, IrAnnotation } from "./model";
-import { ModuleGraph } from "../modules/index";
+import { ModuleGraph, claimGraph } from "../modules/index";
 import { BindingResult, bindingChild } from "../binder/index";
 import { tupleRest, bytesType, typedArrayElement, CheckResult, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
 import { AstNode, NodeKind, EdgeRole, AttributeKind, nodeKindName, operatorMethodNames } from "../parser/index";
@@ -49,13 +49,16 @@ export class IrLowering {
   receiverOverride: number; preparedArguments: number[]; preparedCall: number;
   // Destino de la última referencia de valor de cada nodo (offset del módulo +
   // nodo), para no recorrer todas las referencias en cada consulta.
+  // Por nodo (nodeOffsets[módulo] + nodo): su origen y su símbolo receptor.
+  nodeOffsets: number[]; sourceIndex: number[]; sources: rc<IrSource>[]; receiverSymbols: number[]; symbolByIdentity: Map<string,number>;
   valueOffsets: number[]; lastValueTargets: number[]; readonlyReceivers: Map<string,boolean>;
   argumentSymbols: number[]; argumentValues: number[];
   functionModules: number[]; functionNodes: number[]; globalSymbols: number[]; orderState: number[];
   constructor(graph: ModuleGraph, binding: BindingResult, checked: CheckResult) {
     this.interfaceFrom = []; this.interfaceTo = []; this.dispatchInterfaces = []; this.dispatchNames = []; this.dispatchSignatures = [];
     this.contextFrom = []; this.contextTo = [];
-    this.graph = graph; this.binding = binding; this.checked = checked; this.result = new IrProject(); this.resourceIndex = new ResourceFields(); this.typeIndex = new Map<string,number>(); this.jsonText = ""; this.jsonAt = 0; this.jsonEscapes = false;
+    this.graph = graph; claimGraph(this.graph); this.binding = binding; this.checked = checked; this.result = new IrProject(); this.resourceIndex = new ResourceFields(); this.typeIndex = new Map<string,number>(); this.jsonText = ""; this.jsonAt = 0; this.jsonEscapes = false;
+    this.nodeOffsets = []; this.sourceIndex = []; this.sources = []; this.receiverSymbols = []; this.symbolByIdentity = new Map<string,number>();
     this.valueOffsets = []; this.lastValueTargets = []; this.readonlyReceivers = new Map<string,boolean>();
     this.module = 0; this.currentFunction = -1; this.block = 0; this.symbols = []; this.breakTargets = []; this.continueTargets = [];
     this.overrideNodes = []; this.overridePlaces = []; this.neverFunctions = []; this.optionalActive = []; this.mutatedPlace = -1;
@@ -64,7 +67,7 @@ export class IrLowering {
     this.argumentSymbols = []; this.argumentValues = [];
     this.functionModules = []; this.functionNodes = []; this.globalSymbols = []; this.orderState = [];
   }
-  node(id: number): AstNode { return this.graph.modules[this.module].cached.result.ast.nodes[id]; }
+  node(id: number): rc<AstNode> { return this.graph.modules[this.module].cached.result.ast.nodes[id]; }
   readonlyReceiver(module: number, node: number): boolean {
     const key: string = numberToString(module) + ":" + numberToString(node); const known: Optional<boolean> = this.readonlyReceivers.get(key);
     if (known.isPresent()) return known.value();
@@ -74,11 +77,18 @@ export class IrLowering {
   kindOf(id: number): NodeKind { return this.graph.modules[this.module].cached.result.ast.nodes[id].kind; }
   attributeOf(id: number, name: AttributeKind): string { return this.graph.modules[this.module].cached.result.ast.nodes[id].get(name); }
   childOf(id: number, role: EdgeRole): number { for (const edge of this.graph.modules[this.module].cached.result.ast.nodes[id].edges) if (edge.role == role) return edge.node; return -1; }
-  source(id: number): IrSource {
-    const n = this.node(id); const record = this.checked.moduleRecords[this.module];
-    let source = new IrSource(record.id,record.sourceHash,this.graph.modules[this.module].file,id,n.start.offset,n.end.endOffset);
+  source(id: number): rc<IrSource> {
+    // Un origen por nodo, compartido por todas sus instrucciones.
+    const key: number = this.nodeOffsets[this.module]+id;
+    if (this.sourceIndex[key] >= 0) return this.sources[this.sourceIndex[key]];
+    const made: rc<IrSource> = this.newSource(id); this.sourceIndex[key] = this.sources.length; this.sources.push(made); return made;
+  }
+  newSource(id: number): rc<IrSource> {
+    const n = this.node(id);
+    let source: rc<IrSource> = new IrSource(this.checked.moduleRecords[this.module].id,this.checked.moduleRecords[this.module].sourceHash,this.graph.modules[this.module].file,id,n.start.offset,n.end.endOffset);
     if (n.generatedId != "") { source.generatedId = n.generatedId; source.generatedStart = n.generatedStart.offset; source.generatedEnd = n.generatedEnd.endOffset; } return source;
   }
+  variantCount(): number { let total: number = 0; for (let at: number = 0; at < this.result.typeDefinitions.length; at = at+1) total = total+this.result.typeDefinitions[at].variants.length; return total; }
   fail(id: number, message: string): void { { const pendingPush = new IrIssue("IR_UNSUPPORTED",userIrMessage(message),this.source(id)); this.result.diagnostics.push(pendingPush); } }
   resolved(text: string): string {
     for (let at: number = this.contextFrom.length-1; at >= 0; at = at-1) text = replaceType(text,this.contextFrom[at],this.contextTo[at]);
@@ -96,6 +106,9 @@ export class IrLowering {
     while (genericBase(text) == "pack" && genericArguments(text).length == 1 && genericBase(genericArguments(text)[0]) == "pack") text = genericArguments(text)[0];
     // Índice de tipos: antes una búsqueda lineal por cada consulta (#344).
     const known: Optional<number> = this.typeIndex.get(text); if (known.isPresent()) return known.value();
+    return this.newType(text,id);
+  }
+  newType(text: string, id: number): number {
     const index: number = this.result.types.length; this.result.types.push(text); this.typeIndex.set(text,index); this.result.typeDefinitions.push(new IrType("pending"));
     if (text == "" || text == "!error" || text.startsWith("!")) { this.fail(id,"Tipo incompleto: "+text); this.result.typeDefinitions[index].kind = "invalid"; return index; }
     let kind: string = ""; let arguments: string[] = [];
@@ -327,7 +340,7 @@ export class IrLowering {
     for (const e of n.edges) if (e.role == EdgeRole.Properties) { const name: string = this.attributeOf(e.node,AttributeKind.Key); names.push(name); let value: number = this.expression(this.childOf(e.node,EdgeRole.Value)); for (let field: number = 0; field < this.result.typeDefinitions[typeId].names.length; field = field+1) if (this.result.typeDefinitions[typeId].names[field] == name) value = this.convert(value,this.result.typeDefinitions[typeId].fields[field],e.node); values.push(value); }
     const result: number = this.emit(this.result.typeDefinitions[typeId].kind == "variant" ? "variant" : "record",typeId,values,-1,-1,this.result.typeDefinitions[typeId].tag,id); this.setNames(names); return result;
   }
-  lastInstruction(): IrInstruction { const last: number = this.result.functions[this.currentFunction].blocks[this.block].instructions.length-1; return this.result.functions[this.currentFunction].blocks[this.block].instructions[last]; }
+  lastInstruction(): rc<IrInstruction> { const last: number = this.result.functions[this.currentFunction].blocks[this.block].instructions.length-1; return this.result.functions[this.currentFunction].blocks[this.block].instructions[last]; }
   setNames(names: string[]): void { this.result.functions[this.currentFunction].blocks[this.block].instructions[this.result.functions[this.currentFunction].blocks[this.block].instructions.length-1].names = names; }
   variantShape(index: number, text: string, id: number): void {
     const parts: string[] = genericArguments(text); const parent: number = this.typeId(parts[0],id); const ownerId: number = canonicalSymbol(parts[0]);
@@ -365,7 +378,7 @@ export class IrLowering {
     }
     const result: number = this.emit("variant",typeId,values,-1,-1,shape.tag,id); this.setNames(names); return result;
   }
-  newBlock(id: number): number { { const pendingPush = new IrBlock(this.source(id)); this.result.functions[this.currentFunction].blocks.push(pendingPush); } return this.result.functions[this.currentFunction].blocks.length-1; }
+  newBlock(id: number): number { { const pendingPush: rc<IrBlock> = new IrBlock(this.source(id)); this.result.functions[this.currentFunction].blocks.push(pendingPush); } return this.result.functions[this.currentFunction].blocks.length-1; }
   open(): boolean { return this.result.functions[this.currentFunction].blocks[this.block].terminator == ""; }
   terminate(op: string, value: number, targets: number[], id: number): void {
     this.result.functions[this.currentFunction].blocks[this.block].terminator = op;
@@ -376,18 +389,20 @@ export class IrLowering {
   emit(op: string, typeId: number, operands: number[], place: number, callee: number, text: string, id: number): number {
     let value: number = -1;
     if (typeId >= 0 && this.result.types[typeId] != "void") { value = this.result.functions[this.currentFunction].values.length; this.result.functions[this.currentFunction].values.push(typeId); }
-    let instruction = new IrInstruction(op,value,typeId,this.source(id));
-    if (op == "load") instruction.effects = ["read"];
-    if (op == "store") instruction.effects = ["write","drop-previous"];
-    if (op == "move") instruction.effects = ["transfer"];
-    if (op == "own") instruction.effects = ["allocate"];
-    if (["dropValue","dropRemaining","dropFrame"].includes(op)) instruction.effects = ["destroy"];
-    if (["borrow","address"].includes(op)) instruction.effects = ["borrow"];
-    if (["call","callIndirect","interfaceCall"].includes(op)) instruction.effects = ["invoke"];
-    if (op == "taskCreate") instruction.effects = ["allocate","defer"];
-    if (op == "backendEscape") instruction.effects = ["opaque","backend:cpp"];
-    if (op == "runtimeCall") instruction.effects = ["runtime"];
-    if (["typeTest","unwrap"].includes(op)) instruction.effects = ["inspect"];
+    let instruction: rc<IrInstruction> = new IrInstruction(op,value,typeId,this.source(id));
+    // Primero las más frecuentes; una constante no tiene efectos.
+    if (op == "constant") instruction.effects = [];
+    else if (op == "load") instruction.effects = ["read"];
+    else if (op == "store") instruction.effects = ["write","drop-previous"];
+    else if (op == "move") instruction.effects = ["transfer"];
+    else if (op == "own") instruction.effects = ["allocate"];
+    else if (op == "borrow" || op == "address") instruction.effects = ["borrow"];
+    else if (op == "call" || op == "callIndirect" || op == "interfaceCall") instruction.effects = ["invoke"];
+    else if (op == "runtimeCall") instruction.effects = ["runtime"];
+    else if (op == "dropValue" || op == "dropRemaining" || op == "dropFrame") instruction.effects = ["destroy"];
+    else if (op == "taskCreate") instruction.effects = ["allocate","defer"];
+    else if (op == "backendEscape") instruction.effects = ["opaque","backend:cpp"];
+    else if (op == "typeTest" || op == "unwrap") instruction.effects = ["inspect"];
     instruction.operands = operands; instruction.place = place; instruction.callee = callee; instruction.text = text;
     this.result.functions[this.currentFunction].blocks[this.block].instructions.push(instruction); return value;
   }
@@ -409,14 +424,14 @@ export class IrLowering {
     const global: number = irIndex(this.globalSymbols,symbol);
     if (global >= 0) {
       const p = this.result.globals[global]; this.symbols.push(symbol);
-      { const pendingPush = new IrPlace(p.symbolId,p.typeId,global,false,this.source(id)); this.result.functions[this.currentFunction].places.push(pendingPush); } return this.symbols.length-1;
+      { const pendingPush: rc<IrPlace> = new IrPlace(p.symbolId,p.typeId,global,false,this.source(id)); this.result.functions[this.currentFunction].places.push(pendingPush); } return this.symbols.length-1;
     }
     this.fail(id,"Símbolo sin place local/global (captura o valor de función)"); return -1;
   }
   local(symbol: number, typeId: number, parameter: boolean, id: number): number {
     const place: number = this.symbols.length; this.symbols.push(symbol);
     const identity: string = symbol >= 0 ? this.checked.symbolIds[symbol] : "";
-    { const pendingPush = new IrPlace(identity,typeId,-1,parameter,this.source(id)); this.result.functions[this.currentFunction].places.push(pendingPush); }
+    { const pendingPush: rc<IrPlace> = new IrPlace(identity,typeId,-1,parameter,this.source(id)); this.result.functions[this.currentFunction].places.push(pendingPush); }
     if (symbol >= 0) this.result.functions[this.currentFunction].places[place].name = this.binding.symbols[symbol].name;
     return place;
   }
@@ -831,7 +846,7 @@ export class IrLowering {
     }
     for (let f: number = 0; f < this.functionNodes.length; f = f+1) if (this.functionNodes[f] == id && this.functionModules[f] == owner && this.result.functions[f].signature == signature && this.result.functions[f].substitutionFrom.join(",") == from.join(",") && this.result.functions[f].substitutionTo.join(",") == to.join(",") && (receiver == "" ? this.result.functions[f].receiverType == -1 : this.result.functions[f].receiverType >= 0 && this.result.types[this.result.functions[f].receiverType] == receiverText)) { this.module = previousModule; return f; }
     const symbol: number = this.binding.files[owner].declarations[id];
-    let f = new IrFunction(n.get(AttributeKind.Name),symbol >= 0 ? this.checked.symbolIds[symbol] : this.checked.moduleRecords[owner].id+":closure:"+numberToString(id),-1,this.source(id));
+    let f: rc<IrFunction> = new IrFunction(n.get(AttributeKind.Name),symbol >= 0 ? this.checked.symbolIds[symbol] : this.checked.moduleRecords[owner].id+":closure:"+numberToString(id),-1,this.source(id));
     f.signature = signature; f.substitutionFrom = from; f.substitutionTo = to;
     const index: number = this.result.functions.length; this.result.functions.push(f); this.functionModules.push(owner); this.functionNodes.push(id); this.currentFunction = index;
     // #236: una función que devuelve never es void en el IR; el final de su cuerpo es unreachable.
@@ -1407,7 +1422,7 @@ export class IrLowering {
   staticFields(id: number, collect: boolean): void {
     for (const e of this.node(id).edges) if (e.role == EdgeRole.Fields && this.attributeOf(e.node,AttributeKind.IsStatic) == "true") {
       const symbol: number = this.binding.files[this.module].declarations[e.node]; const typeId: number = this.typeId(this.checked.symbolTypes[symbol],e.node);
-      if (collect) { this.globalSymbols.push(symbol); { const pendingPush = new IrPlace(this.checked.symbolIds[symbol],typeId,-1,false,this.source(e.node)); this.result.globals.push(pendingPush); } }
+      if (collect) { this.globalSymbols.push(symbol); { const pendingPush: rc<IrPlace> = new IrPlace(this.checked.symbolIds[symbol],typeId,-1,false,this.source(e.node)); this.result.globals.push(pendingPush); } }
       else { const initializer: number = this.childOf(e.node,EdgeRole.DefaultValue); if (initializer < 0) { this.fail(e.node,"Campo estático sin inicializador explícito"); continue; } const p: number = this.place(symbol,e.node); this.emit("store",-1,[this.convert(this.expression(initializer),typeId,e.node)],p,-1,"",e.node); }
     }
   }
@@ -1499,12 +1514,12 @@ export class IrLowering {
         if (kind != NodeKind.BinaryExpression && kind != NodeKind.UnaryExpression && kind != NodeKind.IndexExpression && kind != NodeKind.AssignmentExpression) continue;
         const sid: number = this.checked.files[m].members[id];
         if (sid < 0 || sid >= this.binding.symbols.length || !operatorMethodNames().includes(this.binding.symbols[sid].name)) continue;
-        const n: AstNode = this.graph.modules[m].cached.result.ast.nodes[id];
+        const n: rc<AstNode> = this.graph.modules[m].cached.result.ast.nodes[id];
         if (kind == NodeKind.BinaryExpression) rewriteOperatorCall(this.graph,m,id,n.get(AttributeKind.Operator),bindingChild(n,EdgeRole.Left),[bindingChild(n,EdgeRole.Right)]);
         else if (kind == NodeKind.UnaryExpression) rewriteOperatorCall(this.graph,m,id,n.get(AttributeKind.Operator),bindingChild(n,EdgeRole.Operand),[]);
         else if (kind == NodeKind.IndexExpression) rewriteOperatorCall(this.graph,m,id,"[]",bindingChild(n,EdgeRole.Object),[bindingChild(n,EdgeRole.Index)]);
         else {
-          const target: AstNode = this.graph.modules[m].cached.result.ast.nodes[bindingChild(n,EdgeRole.Target)];
+          const target: rc<AstNode> = this.graph.modules[m].cached.result.ast.nodes[bindingChild(n,EdgeRole.Target)];
           rewriteOperatorCall(this.graph,m,id,"[]=",bindingChild(target,EdgeRole.Object),[bindingChild(target,EdgeRole.Index),bindingChild(n,EdgeRole.Value)]);
         }
       }
@@ -1517,10 +1532,17 @@ export class IrLowering {
     if (trace) progressDetail("frontend: IR: preparando módulos y tipos");
     // Require complete tables from a successful native analysis of this graph.
     if (!this.graph.success || !this.binding.success || !this.checked.success || this.graph.diagnostics.length > 0 || this.binding.diagnostics.length > 0 || this.checked.diagnostics.length > 0 || this.checked.files.length != this.graph.modules.length || this.binding.files.length != this.graph.modules.length || this.checked.moduleRecords.length != this.graph.modules.length || this.checked.symbolIds.length != this.binding.symbols.length || this.checked.symbolTypes.length != this.binding.symbols.length) {
-      const source = new IrSource("","",this.graph.entry,-1,0,0); this.result.diagnostics.push(new IrIssue("IR_INPUT","Se requiere un proyecto comprobado sin diagnósticos de una misma carga",source)); return this.result;
+      const source: rc<IrSource> = new IrSource("","",this.graph.entry,-1,0,0); this.result.diagnostics.push(new IrIssue("IR_INPUT","Se requiere un proyecto comprobado sin diagnósticos de una misma carga",source)); return this.result;
     }
     // #200: los operadores de clase se bajan como la llamada al método que resolvió el checker.
     this.operatorCalls();
+    let nodeCount: number = 0; for (const m of this.graph.modules) { this.nodeOffsets.push(nodeCount); nodeCount = nodeCount+m.cached.result.ast.nodes.length; }
+    for (let at: number = 0; at < nodeCount; at = at+1) { this.sourceIndex.push(-1); this.receiverSymbols.push(-1); }
+    for (let sid: number = 0; sid < this.binding.symbols.length; sid = sid+1) {
+      this.symbolByIdentity.set(this.checked.symbolIds[sid],sid);
+      const s = this.binding.symbols[sid]; if (s.kind != "receiver" || s.module < 0 || s.scope < 0) continue;
+      const owner: number = this.binding.scopes[s.scope].node; if (owner >= 0) this.receiverSymbols[this.nodeOffsets[s.module]+owner] = sid;
+    }
     for (let m: number = 0; m < this.graph.modules.length; m = m+1) {
       this.module = m; const ast = this.graph.modules[m].cached.result.ast;
       if (this.checked.moduleRecords[m].file != this.graph.modules[m].file || this.checked.moduleRecords[m].sourceHash != this.graph.modules[m].cached.record.hash ||
@@ -1560,12 +1582,12 @@ export class IrLowering {
             const literal: string = ast.nodes[valueId].get(AttributeKind.Value);
             args.push(literal);
           }
-          const decoratorSource: IrSource = this.source(decoratorId);
+          const decoratorSource: rc<IrSource> = this.source(decoratorId);
           if (!valid || args.length != 1) {
             const issue: IrIssue = new IrIssue("IR_ANNOTATION","La anotación requiere un literal string",decoratorSource);
             this.result.diagnostics.push(issue);
           } else {
-            const targetSource: IrSource = this.source(id);
+            const targetSource: rc<IrSource> = this.source(id);
             const annotation: IrAnnotation = new IrAnnotation(decoratorSource,targetSource,name,args);
             this.result.annotations.push(annotation);
           }
@@ -1576,16 +1598,16 @@ export class IrLowering {
         if (this.kindOf(edge.node) == NodeKind.ClassDeclaration) this.staticFields(edge.node,true);
         if (this.kindOf(edge.node) == NodeKind.ExportDefaultDeclaration) {
           const expression: number = this.childOf(edge.node,EdgeRole.Declaration); if (this.kindOf(expression) == NodeKind.ClassDeclaration) this.staticFields(expression,true); const symbol: number = this.binding.files[m].declarations[expression];
-          if (symbol >= 0 && ![NodeKind.FunctionDeclaration,NodeKind.ClassDeclaration].includes(this.kindOf(expression))) { this.globalSymbols.push(symbol); { const pendingPush = new IrPlace(this.checked.symbolIds[symbol],this.typeId(this.checked.symbolTypes[symbol],expression),-1,false,this.source(expression)); this.result.globals.push(pendingPush); } }
+          if (symbol >= 0 && ![NodeKind.FunctionDeclaration,NodeKind.ClassDeclaration].includes(this.kindOf(expression))) { this.globalSymbols.push(symbol); { const pendingPush: rc<IrPlace> = new IrPlace(this.checked.symbolIds[symbol],this.typeId(this.checked.symbolTypes[symbol],expression),-1,false,this.source(expression)); this.result.globals.push(pendingPush); } }
         }
 
         if (this.kindOf(edge.node) == NodeKind.VariableDeclaration || this.kindOf(edge.node) == NodeKind.UsingDeclaration) {
           if (this.attributeOf(edge.node,AttributeKind.Pattern) != "") {
-            for (const item of this.node(edge.node).edges) if (item.role == EdgeRole.ArrayBindings || item.role == EdgeRole.ObjectBindings) { const binding: number = this.binding.files[m].declarations[item.node]; this.globalSymbols.push(binding); { const pendingPush = new IrPlace(this.checked.symbolIds[binding],this.typeId(this.checked.files[m].types[item.node],item.node),-1,false,this.source(item.node)); this.result.globals.push(pendingPush); } }
+            for (const item of this.node(edge.node).edges) if (item.role == EdgeRole.ArrayBindings || item.role == EdgeRole.ObjectBindings) { const binding: number = this.binding.files[m].declarations[item.node]; this.globalSymbols.push(binding); { const pendingPush: rc<IrPlace> = new IrPlace(this.checked.symbolIds[binding],this.typeId(this.checked.files[m].types[item.node],item.node),-1,false,this.source(item.node)); this.result.globals.push(pendingPush); } }
             continue;
           }
           const symbol: number = this.binding.files[m].declarations[edge.node]; this.globalSymbols.push(symbol);
-          { const pendingPush = new IrPlace(this.checked.symbolIds[symbol],this.typeId(this.checked.files[m].types[edge.node],edge.node),-1,false,this.source(edge.node)); this.result.globals.push(pendingPush); }
+          { const pendingPush: rc<IrPlace> = new IrPlace(this.checked.symbolIds[symbol],this.typeId(this.checked.files[m].types[edge.node],edge.node),-1,false,this.source(edge.node)); this.result.globals.push(pendingPush); }
         }
       }
     }
@@ -1594,12 +1616,12 @@ export class IrLowering {
     for (let m: number = 0; m < this.graph.modules.length; m = m+1) {
       this.module = m; const root: number = this.graph.modules[m].cached.result.ast.root; const record = this.checked.moduleRecords[m]; const index: number = this.result.functions.length;
       this.result.modules.push(new IrModule(record.id,record.sourceHash,record.file,index));
-      { const pendingPush = new IrFunction("$init",record.id+":init",this.typeId("void",root),this.source(root)); this.result.functions.push(pendingPush); }
+      { const pendingPush: rc<IrFunction> = new IrFunction("$init",record.id+":init",this.typeId("void",root),this.source(root)); this.result.functions.push(pendingPush); }
       this.functionModules.push(m); this.functionNodes.push(root); if (record.file == this.graph.entry) this.result.entry = index;
     }
     for (let m: number = 0; m < this.graph.modules.length; m = m+1) {
       this.module = m; const root: number = this.graph.modules[m].cached.result.ast.root; this.result.modules[m].finalizer = this.result.functions.length;
-      { const pendingPush = new IrFunction("$fini",this.checked.moduleRecords[m].id+":fini",this.typeId("void",root),this.source(root)); this.result.functions.push(pendingPush); } this.functionModules.push(m); this.functionNodes.push(root);
+      { const pendingPush: rc<IrFunction> = new IrFunction("$fini",this.checked.moduleRecords[m].id+":fini",this.typeId("void",root),this.source(root)); this.result.functions.push(pendingPush); } this.functionModules.push(m); this.functionNodes.push(root);
     }
     for (let f: number = 0; f < this.result.functions.length; f = f+1) {
       if (trace && (f == 0 || Date.now()-reported >= 1000)) { reported = Date.now(); progressDetail("frontend: IR: función "+(f+1)+" de "+this.result.functions.length+" descubiertas ("+(reported-started)+" ms)"); }
@@ -1609,12 +1631,12 @@ export class IrLowering {
         for (let g: number = this.globalSymbols.length-1; g >= 0; g = g-1) if (this.result.globals[g].source.moduleId == this.checked.moduleRecords[this.module].id && this.result.typeDefinitions[this.result.globals[g].typeId].resource) this.emit("dropRemaining",-1,[],this.place(this.globalSymbols[g],id),-1,"",id);
       } else if (this.kindOf(id) != NodeKind.Program) {
         for (let at: number = 0; at < this.result.functions[f].captureSymbols.length; at = at+1) {
-          let symbol: number = -1; for (let sid: number = 0; sid < this.checked.symbolIds.length; sid = sid+1) if (this.checked.symbolIds[sid] == this.result.functions[f].captureSymbols[at]) symbol = sid;
+          let symbol: number = -1; const captured: Optional<number> = this.symbolByIdentity.get(this.result.functions[f].captureSymbols[at]); if (captured.isPresent()) symbol = captured.value();
           const p: number = this.local(symbol,this.result.functions[f].captureTypes[at],false,id); this.result.functions[f].places[p].kind = "capture"; this.result.functions[f].places[p].field = at;
         }
         let parameter: number = 0;
         if (this.result.functions[f].receiverType >= 0) {
-          let symbol: number = -1; for (let sid: number = 0; sid < this.binding.symbols.length; sid = sid+1) if (this.binding.symbols[sid].module == this.module && this.binding.symbols[sid].kind == "receiver" && this.binding.symbols[sid].scope >= 0 && this.binding.scopes[this.binding.symbols[sid].scope].node == id) symbol = sid;
+          const symbol: number = this.receiverSymbols[this.nodeOffsets[this.module]+id];
           this.local(symbol,this.result.functions[f].receiverType,true,id); parameter = 1;
         }
         for (const e of this.node(id).edges) if (e.role == EdgeRole.Params) {
@@ -1645,7 +1667,7 @@ export class IrLowering {
         else this.terminate("unreachable",-1,[],id);
       }
       let changed: boolean = true;
-      while (changed) { let before: number = this.result.dispatches.length; for (const shape of this.result.typeDefinitions) before = before+shape.variants.length; for (let at: number = 0; at < this.interfaceFrom.length; at = at+1) this.implementation(this.interfaceFrom[at],this.interfaceTo[at],id); let after: number = this.result.dispatches.length; for (const shape of this.result.typeDefinitions) after = after+shape.variants.length; changed = after != before; }
+      while (changed) { const before: number = this.result.dispatches.length+this.variantCount(); for (let at: number = 0; at < this.interfaceFrom.length; at = at+1) this.implementation(this.interfaceFrom[at],this.interfaceTo[at],id); changed = this.result.dispatches.length+this.variantCount() != before; }
     }
     if (trace) progressDetail("frontend: IR: ordenando módulos ("+(Date.now()-started)+" ms)");
     for (let m: number = 0; m < this.graph.modules.length; m = m+1) this.order(m);

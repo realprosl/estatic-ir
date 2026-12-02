@@ -56,6 +56,17 @@ export function irConstantIndex(f: constRef<IrFunction>, value: number): number 
     for (let at: number = 0; at < text.length; at = at+1) { const digit: number = text.charCodeAt(at)-48; if (digit < 0 || digit > 9) return -1; result = result*10+digit; } return result;
   } return -1;
 }
+// irConstantIndex de todos los valores con una sola pasada.
+export function irConstantIndices(f: constRef<IrFunction>): number[] {
+  let result: number[] = []; for (let value: number = 0; value < f.values.length; value = value+1) result.push(-1);
+  for (let b: number = 0; b < f.blocks.length; b = b+1) for (let k: number = 0; k < f.blocks[b].instructions.length; k = k+1) if (f.blocks[b].instructions[k].op == "constant") {
+    const value: number = f.blocks[b].instructions[k].result; if (value < 0 || value >= result.length || result[value] >= 0) continue;
+    const text: string = f.blocks[b].instructions[k].text; let parsed: number = text == "" ? -1 : 0;
+    for (let at: number = 0; at < text.length && parsed >= 0; at = at+1) { const digit: number = text.charCodeAt(at)-48; if (digit < 0 || digit > 9) parsed = -1; else parsed = parsed*10+digit; }
+    result[value] = parsed;
+  }
+  return result;
+}
 export function irElement(project: constRef<IrProject>, f: constRef<IrFunction>, container: number, index: number): number {
   if (container < 0 || container >= project.types.length) return -1;
   const shape = project.typeDefinitions[container];
