@@ -2,7 +2,7 @@ import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,readdirSync,rmSync,existsSync,statSync} from 'node:fs';
 import {join} from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {buildNativeCompiler} from '../build/native-compiler.ts';
 import {buildIrFrontend,nativeIr,buildIrCpp} from './cpp.ts';
 import {root} from '../root.ts';
@@ -130,7 +130,34 @@ test('binding de la distribución: estatic:zlib compila su .a una vez y solo enl
  log=build('print(1);\n');assert.doesNotMatch(log,/ -lz\b|libzlib/);
  // install.sh las precompila con --prepare-bindings.
  const prepared=spawnSync(compiler,['--prepare-bindings'],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.equal(prepared.status,0,prepared.stderr);assert.match(prepared.stdout,/^binding zlib: .*libzlib\.a$/m);
+ // Sin GTK la de webview se omite; con GTK se compila.
+ assert.match(prepared.stdout,/^(omitida )?binding webview: /m);
 });
+// estatic:webview: necesita GTK y WebKitGTK; sin ellos el test se salta.
+const gtk=spawnSync('pkg-config',['--exists','gtk+-3.0','webkit2gtk-4.1']).status===0;
+const xvfb=spawnSync('xvfb-run',['--help']).status===0;
+const page='<!doctype html><meta charset="utf-8"><script>(async()=>{const a=await window.estatic("echo","Ñandú \\"1\\"");await window.estatic("quit",a);})();</script>';
+function webviewProgram(asynchronous:boolean){const work=mkdtempSync(join(directory,'webview-'));mkdirSync(join(work,'dist'));writeFileSync(join(work,'dist/index.html'),page);
+ const handler=asynchronous?'runAsync(async (name: string, payload: string): Promise<string> => { await sleep(100); if (name == "quit") { print(payload); quit(); } return "eco " + payload; });':'run((name: string, payload: string): string => { if (name == "quit") { print(payload); quit(); } return "eco " + payload; });';
+ writeFileSync(join(work,'main.ts'),'import { serveDirectory, run, runAsync, quit } from "estatic:webview";\nfunction main(): void { serveDirectory("dist"); '+handler+' }\nmain();\n');
+ const built=spawnSync(compiler,[join(work,'main.ts'),'-o',join(work,'main.cpp'),'--binary',join(work,'main'),'--build','--no-progress'],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.equal(built.status,0,built.stdout+built.stderr);return work;}
+for(const asynchronous of [false,true]){const kind=asynchronous?'async':'síncrono';
+ test('estatic:webview '+kind+': el puente responde en la ventana nativa',{skip:!gtk||!xvfb},()=>{
+  const work=webviewProgram(asynchronous);
+  const r=spawnSync('xvfb-run',['-a',join(work,'main')],{cwd:work,encoding:'utf8',timeout:60000,env:{...process.env,WEBKIT_DISABLE_COMPOSITING_MODE:'1'}});
+  assert.equal(r.status,0,r.stdout+r.stderr);assert.match(r.stdout,/eco Ñandú "1"/);
+ });
+ test('estatic:webview '+kind+': el puente responde en modo navegador',{skip:!gtk},async()=>{
+  const work=webviewProgram(asynchronous);
+  const child=spawn(join(work,'main'),[],{cwd:work,env:{...process.env,ESTATIC_WEBVIEW_BROWSER:'1'},timeout:60000});
+  let output='';const exited=new Promise(done=>child.on('exit',done));
+  const url=await new Promise<string>(done=>child.stdout.on('data',data=>{output+=data;const found=/http\S+/.exec(output);if(found)done(found[0]);}));
+  const token=/X-Estatic':'([^']+)'/.exec(await (await fetch(url)).text())![1];
+  const call=async(name:string,body:string)=>(await fetch(url+'__estatic',{method:'POST',body,headers:{'X-Estatic':token,'X-Name':name}})).text();
+  assert.equal(await call('echo','hola'),'eco hola');assert.equal((await fetch(url+'__estatic',{method:'POST',body:'x'})).status,403);
+  assert.equal(await call('quit','fin'),'eco fin');assert.equal(await exited,0);assert.match(output,/fin/);
+ });
+}
 // #361: -O0 por defecto (compila antes); --release añade compiler.releaseFlags (o -O2).
 test('etsc --release optimiza y sin él compila con -O0 (#361)',()=>{
  const entry=join(directory,'release.ets');writeFileSync(entry,'print(6*7);\n');
