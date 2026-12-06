@@ -1485,6 +1485,10 @@ export class IrLowering {
     }
     this.fail(id,"Sentencia sin contrato de lowering: "+nodeKindName(kind));
   }
+  runtimeLibrary(module: number): boolean {
+    const file: string = this.graph.modules[module].file;
+    return this.graph.prelude.includes(file) || (this.graph.library != "" && file.startsWith(this.graph.library+"/"));
+  }
   registerFunction(id: number): void {
     for (const e of this.node(id).edges) if (e.role == EdgeRole.TypeParameters) return;
     this.ensureFunction(this.module,id,this.checked.files[this.module].types[id]);
@@ -1613,6 +1617,25 @@ export class IrLowering {
     }
 
     for (let m: number = 0; m < this.graph.modules.length; m = m+1) { this.module = m; for (const e of this.node(this.graph.modules[m].cached.result.ast.root).edges) if (e.role == EdgeRole.Statements && this.kindOf(e.node) == NodeKind.FunctionDeclaration) this.registerFunction(e.node); }
+    // #450: en las librerías del runtime (estatic:* y el preludio) se bajan también todos
+    // los métodos, no solo los que usa el programa. Así la unidad C++ de cada librería es
+    // la misma en cualquier programa y su objeto, compilado al instalar, sirve siempre.
+    for (let m: number = 0; m < this.graph.modules.length; m = m+1) if (this.runtimeLibrary(m)) {
+      this.module = m;
+      for (const e of this.node(this.graph.modules[m].cached.result.ast.root).edges) if (e.role == EdgeRole.Statements) {
+        let declaration: number = e.node;
+        if (this.kindOf(declaration) == NodeKind.ExportDefaultDeclaration) declaration = this.childOf(declaration,EdgeRole.Declaration);
+        if (declaration < 0 || this.kindOf(declaration) != NodeKind.ClassDeclaration || this.childOf(declaration,EdgeRole.TypeParameters) >= 0) continue;
+        const symbol: number = this.binding.files[m].declarations[declaration]; if (symbol < 0) continue;
+        let methods: number[] = []; for (const item of this.node(declaration).edges) if (item.role == EdgeRole.Methods) methods.push(item.node);
+        for (const method of methods) {
+          this.module = m;
+          if (this.childOf(method,EdgeRole.Body) < 0 || this.childOf(method,EdgeRole.TypeParameters) >= 0) continue;
+          const instance: boolean = this.attributeOf(method,AttributeKind.IsStatic) != "true";
+          this.ensureFunction(m,method,this.checked.files[m].types[method],instance ? "#"+numberToString(symbol) : "");
+        }
+      }
+    }
     for (let m: number = 0; m < this.graph.modules.length; m = m+1) {
       this.module = m; const root: number = this.graph.modules[m].cached.result.ast.root; const record = this.checked.moduleRecords[m]; const index: number = this.result.functions.length;
       this.result.modules.push(new IrModule(record.id,record.sourceHash,record.file,index));
