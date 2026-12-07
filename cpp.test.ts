@@ -242,6 +242,14 @@ test("IR C++ executes readonly Node owner-array visit callbacks",()=>{
 // Solo el backend ETS (etsc stage 2) implementa ProcessReadable.on; ni el
 // generador de referencia ni el generador C++ heredado (native.test.ts) lo hacen.
 test("IR C++ executes process.stdin.on admite callbacks async (#199)",{skip:!process.env.ESTATIC_SELFHOST_COMPILER},()=>assert.equal(execute("import process from \"estatic:process\";\nprocess.stdin.on(\"data\", async (chunk: string): Promise<void> => { await sleep(5); print(\"dato \" + chunk.trim()); });\nprocess.stdin.on(\"end\", async (): Promise<void> => { await sleep(20); print(\"fin\"); });\nprint(\"listo\");\n"),"listo\nfin\n"));
+test("IR C++ s = s + x y s += x añaden en sitio sin cambiar la semántica (#456)",()=>{
+ const source='class Box { text: string; }\nlet g: string = "g";\nfunction run(): string {\n  let s: string = "a";\n  const t: string = s;\n  s = s + "b";\n  s += "c";\n  const x: string = "XY";\n  s = s + x;\n  let u: string = "u";\n  u = u + u;\n  u = x + u;\n  const b: Box = new Box("f");\n  b.text = b.text + "1";\n  b.text += "2";\n  g = g + s;\n  g += "!";\n  return t + "|" + s + "|" + u + "|" + b.text + "|" + g;\n}\nprint(run());\n';
+ const {cpp}=generateCppFromIr(ir(source));
+ assert.ok(cpp.includes(".get().append("),"s = s + x debe emitirse como append en sitio");
+ assert.equal(execute(source),"a|abcXY|XYuu|f12|gabcXY!\n");
+ // 1M de appends: con copia en cada vuelta esto no termina en un tiempo razonable.
+ assert.equal(execute('let s: string = "";\nfor (let i: i64 = 0; i < 1000000; i = i + 1) { s += "ab"; }\nprint(s.length);\n'),"2000000\n");
+});
 test("IR C++ native aggregate fast paths survive seed synchronization",()=>{
  const project=ir('function count(xs:number[]):number{return xs.length;}function forward(xs:number[]):number{return count(xs);}let xs=[1,2];const n=forward(xs);print(n);print(xs.length);');
  const {cpp}=generateCppFromIr(project);
