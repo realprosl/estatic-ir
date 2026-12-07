@@ -1,0 +1,133 @@
+name: Version bump on merge
+
+# Cada PR fusionada en main sube la versión en el acto, con un commit directo
+# en main: +1 minor en package.json "version". Mismo sistema que estatic_ts.
+#
+# - Idempotente: el commit lleva el trailer "Version-Bump-Source-PR: #N"; si ya
+#   está en main, no se vuelve a subir.
+# - Tag anotado vX.Y.Z sobre el commit de promoción, publicado junto con él
+#   (push --atomic). Si el incremento ya está en main pero falta el tag, solo
+#   crea el tag. Nunca sobrescribe un tag existente.
+# - Serializado (concurrency) y con reintentos: si main avanza entre medias
+#   (otra fusión, seed-prebuilt.yml...), rehace el incremento sobre el main nuevo.
+# - Un push con GITHUB_TOKEN no dispara otros workflows (tampoco el del tag),
+#   así que no hay bucles.
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: version-bump-main
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    if: >-
+      github.event.pull_request.merged == true &&
+      !startsWith(github.event.pull_request.head.ref, 'automation/version-bump-')
+    runs-on: ubuntu-latest
+    env:
+      SOURCE_PR: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 50
+
+      - name: Bump version on main and tag it
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Lee "version" del package.json de un commit.
+          read_version() {
+            git show "$1:package.json" | node -e '
+              const pkg = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+              process.stdout.write(pkg.version + " 0" + "\n");'
+          }
+
+          # Commit al que apunta un tag (vacío si no existe).
+          tag_target() {
+            git rev-parse -q --verify "refs/tags/$1^{commit}" 2>/dev/null || true
+          }
+
+          # Crea el tag anotado vX.Y.Z sobre el commit dado.
+          make_tag() {
+            local tag="$1" commit="$2" revision="$3"
+            git tag -a "$tag" "$commit" \
+              -m "$tag" \
+              -m "Version-Bump-Source-PR: #$SOURCE_PR"
+          }
+
+          for attempt in 1 2 3 4 5; do
+            git fetch --force --tags origin main
+            git checkout -B main origin/main
+
+            # ¿Esta PR ya tiene su incremento en main? Entonces solo falta,
+            # como mucho, el tag (p. ej. una ejecución anterior falló a medias).
+            bump_commit="$(git log -n 200 --format=%H \
+              --grep="^Version-Bump-Source-PR: #$SOURCE_PR\$" origin/main | head -n 1)"
+            if [ -n "$bump_commit" ]; then
+              read -r version revision < <(read_version "$bump_commit")
+              tag="v$version"
+              existing="$(tag_target "$tag")"
+              if [ "$existing" = "$bump_commit" ]; then
+                echo "PR #$SOURCE_PR ya tiene su incremento y su tag $tag en main." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              if [ -n "$existing" ]; then
+                echo "::error::El tag $tag ya existe y apunta a $existing, no a $bump_commit. No se sobrescribe."
+                exit 1
+              fi
+              make_tag "$tag" "$bump_commit" "$revision"
+              git push origin "refs/tags/$tag"
+              echo "PR #$SOURCE_PR ya tenía su incremento; creado el tag $tag que faltaba." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+
+            version="$(node <<'NODE'
+          const fs = require('node:fs');
+          const file = 'package.json';
+          const pkg = JSON.parse(fs.readFileSync(file, 'utf8'));
+          const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(pkg.version);
+          if (!match) throw new Error('Unsupported version: ' + pkg.version);
+          pkg.version = `${match[1]}.${Number(match[2]) + 1}.0`;
+          fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + '\n');
+          process.stdout.write(`${pkg.version} 0`);
+          NODE
+            )"
+            read -r version revision <<< "$version"
+            tag="v$version"
+
+            existing="$(tag_target "$tag")"
+            if [ -n "$existing" ]; then
+              echo "::error::El tag $tag ya existe (apunta a $existing). No se sobrescribe; revisa package.json."
+              exit 1
+            fi
+
+            git add package.json
+            git commit -q -m "chore(release): $tag for merged PR #$SOURCE_PR" \
+              -m "Version-Bump-Source-PR: #$SOURCE_PR"
+            make_tag "$tag" HEAD "$revision"
+
+            # Commit y tag van juntos: o se publican ambos o ninguno.
+            if git push --atomic origin HEAD:main "refs/tags/$tag"; then
+              echo "PR #$SOURCE_PR → $version (v$revision), tag $tag" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+
+            # main avanzó: el commit se descarta, así que su tag también.
+            git tag -d "$tag"
+            echo "main avanzó; reintento $attempt"
+            sleep $((attempt * 5))
+          done
+          echo "::error::No se pudo subir el incremento de versión a main"
+          exit 1
