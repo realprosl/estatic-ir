@@ -305,11 +305,54 @@ test("IR C++ deducción de enteros (#285): qué variables pasan a i64",()=>{
  assert.deepEqual(parameters("usada"),["number"],"se usa como valor");
  assert.deepEqual(parameters("triple"),["number"],"se llama desde otro módulo");
 });
+test("IR C++ índices number: truncan hacia cero y NaN o fuera de rango abortan sin UB (#467)",()=>{
+ const valid='const a:number[]=[10,20,30];let x:number=1.5;let y:number=0.5;y=y-1;let z:number=0;z=-z;a[x]=a[x]+1;print(a[x],a[y],a[z],a[2],[7,8][x]);';
+ const cpp=generateCppFromIr(ir(valid)).cpp;
+ assert.ok(cpp.includes(".at(ets::ir::subscript("),"el índice pasa por ets::ir::subscript");
+ assert.ok(!/\.at\(static_cast<std::size_t>\(/.test(cpp),"sin conversión directa de double a size_t");
+ assert.equal(execute(valid),"211010308\n");
+ // Con -O2 se prueba también el índice constante (GCC convertía NaN en 0 al plegarlo).
+ for(const index of ["-1","0-1.5","0/0","1/0","-1/0","1e300","3"])for(const access of [`const i:number=${index};print(a[i]);`,`function f(i:number):void{a[i]=1;}f(${index});print(a[0]);`,`print([1,2,3][${index}]);`]){
+  const project=ir("const a:number[]=[10,20,30];"+access),result=generateCppFromIr(project),dir=mkdtempSync(join(directory,"index-")),file=join(dir,"app.cpp"),binary=join(dir,"app");
+  writeFileSync(file,result.cpp);buildIrCpp(result,file,binary,undefined,["-O2"]);
+  const p=spawnSync(binary,[],{encoding:"utf8",timeout:15000});
+  assert.equal(p.signal,"SIGABRT",access+" -> "+p.stdout+p.stderr);assert.equal(p.stdout,"",access);
+ }
+});
 test("IR C++ callbacks en línea sin std::function en filter/map/reduce/toSorted (#458)",()=>{
  const source='const k:number=3;const a:number[]=[5,2,8];print(a.filter((v:number):boolean=>v>k).map((v:number):number=>v*k).reduce((s:number,v:number):number=>s+v,0));print(a.toSorted((x:number,y:number):number=>x-y).join(","));const s:string="!";print(["a","b"].map((x:string):string=>x+s).join(""));';
  const cpp=generateCppFromIr(ir(source)).cpp;
  for(const helper of ["ets_filter_vec","ets_map_vec","ets_reduce","ets_to_sorted_vec"]){const line=cpp.split("\n").find(l=>l.includes(helper+"<")||l.includes(helper+"("));assert.ok(line,helper);assert.ok(line.includes("[fn=["),helper+" debe llevar la lambda en el sitio: "+line);}
  assert.equal(execute(source),"39\n2,5,8\na!b!\n");
+});
+test("IR C++ sort/toSorted con comparador: estable y seguro con comparadores inconsistentes (#459)",()=>{
+ // 4000 elementos: con std::sort el comparador constante se salía del vector o no terminaba.
+ const source=`interface R { k: number; i: number }
+let rs: R[] = []; let nums: i64[] = []; let words: string[] = [];
+let x: i64 = 12345;
+for (let i: number = 0; i < 4000; i++) { x = (x * 1103515245 + 12345) % 2147483648; rs.push({ k: i % 7, i: i }); nums.push(x % 1000); words.push("w" + (i % 5) + ":" + i); }
+const copia: R[] = rs.toSorted((a: R, b: R): number => a.k - b.k);
+let estable: boolean = true;
+for (let i: number = 1; i < copia.length; i++) if (copia[i - 1].k > copia[i].k || (copia[i - 1].k == copia[i].k && copia[i - 1].i > copia[i].i)) estable = false;
+console.log(estable, rs[1].i, copia[1].i);
+const porGrupo: string[] = words.toSorted((a: string, b: string): number => a.charCodeAt(1) - b.charCodeAt(1));
+console.log(porGrupo[0], porGrupo[1], porGrupo[3999]);
+function suma(v: i64[]): i64 { let s: i64 = 0; for (const n of v) s = s + n; return s; }
+const antes: i64 = suma(nums);
+nums.sort((a: i64, b: i64): number => -1); console.log(nums.length, suma(nums) == antes);
+nums.sort((a: i64, b: i64): number => 1); console.log(nums.length, suma(nums) == antes);
+nums.sort((a: i64, b: i64): number => a <= b ? -1 : 1); console.log(nums.length, suma(nums) == antes);
+let veces: number = 0;
+nums.sort((a: i64, b: i64): number => { veces++; return veces % 3 - 1; }); console.log(nums.length, suma(nums) == antes);
+words.sort((a: string, b: string): number => -1); console.log(words.length, words.join("").length);
+nums.sort((a: i64, b: i64): number => a < b ? -1 : a > b ? 1 : 0);
+let orden: boolean = true;
+for (let i: number = 1; i < nums.length; i++) if (nums[i - 1] > nums[i]) orden = false;
+console.log(orden, suma(nums) == antes);
+`;
+ const expected="true 1 7\nw0:0 w0:5 w4:3999\n4000 true\n4000 true\n4000 true\n4000 true\n4000 26890\ntrue true\n";
+ assert.equal(execute(source),expected);
+ assert.equal(execute(source,{},["-fsanitize=address,undefined","-fno-sanitize-recover=all","-D_GLIBCXX_DEBUG"]),expected);
 });
 test("IR C++ JSON.parse constante se construye al compilar, sin parsear al ejecutar (#273)",()=>{
  const p:any=ir('import JSON from "estatic:json";interface U { a: number; b?: string; xs: number[] }const r = JSON.parse<U>(\'{"a":1,"xs":[2,3],"z":{"q":[1]}}\');print(r.isOk());');
