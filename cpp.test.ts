@@ -305,6 +305,12 @@ test("IR C++ deducción de enteros (#285): qué variables pasan a i64",()=>{
  assert.deepEqual(parameters("usada"),["number"],"se usa como valor");
  assert.deepEqual(parameters("triple"),["number"],"se llama desde otro módulo");
 });
+test("IR C++ callbacks en línea sin std::function en filter/map/reduce/toSorted (#458)",()=>{
+ const source='const k:number=3;const a:number[]=[5,2,8];print(a.filter((v:number):boolean=>v>k).map((v:number):number=>v*k).reduce((s:number,v:number):number=>s+v,0));print(a.toSorted((x:number,y:number):number=>x-y).join(","));const s:string="!";print(["a","b"].map((x:string):string=>x+s).join(""));';
+ const cpp=generateCppFromIr(ir(source)).cpp;
+ for(const helper of ["ets_filter_vec","ets_map_vec","ets_reduce","ets_to_sorted_vec"]){const line=cpp.split("\n").find(l=>l.includes(helper+"<")||l.includes(helper+"("));assert.ok(line,helper);assert.ok(line.includes("[fn=["),helper+" debe llevar la lambda en el sitio: "+line);}
+ assert.equal(execute(source),"39\n2,5,8\na!b!\n");
+});
 test("IR C++ JSON.parse constante se construye al compilar, sin parsear al ejecutar (#273)",()=>{
  const p:any=ir('import JSON from "estatic:json";interface U { a: number; b?: string; xs: number[] }const r = JSON.parse<U>(\'{"a":1,"xs":[2,3],"z":{"q":[1]}}\');print(r.isOk());');
  assert.ok(!p.functions.some((f:any)=>f.name==="parse"||f.name==="decode"),"no debe quedar la llamada al parser de ejecución");
