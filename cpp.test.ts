@@ -305,6 +305,20 @@ test("IR C++ deducción de enteros (#285): qué variables pasan a i64",()=>{
  assert.deepEqual(parameters("usada"),["number"],"se usa como valor");
  assert.deepEqual(parameters("triple"),["number"],"se llama desde otro módulo");
 });
+test("IR C++ índices number: truncan hacia cero y NaN o fuera de rango abortan sin UB (#467)",()=>{
+ const valid='const a:number[]=[10,20,30];let x:number=1.5;let y:number=0.5;y=y-1;let z:number=0;z=-z;a[x]=a[x]+1;print(a[x],a[y],a[z],a[2],[7,8][x]);';
+ const cpp=generateCppFromIr(ir(valid)).cpp;
+ assert.ok(cpp.includes(".at(ets::ir::subscript("),"el índice pasa por ets::ir::subscript");
+ assert.ok(!/\.at\(static_cast<std::size_t>\(/.test(cpp),"sin conversión directa de double a size_t");
+ assert.equal(execute(valid),"211010308\n");
+ // Con -O2 se prueba también el índice constante (GCC convertía NaN en 0 al plegarlo).
+ for(const index of ["-1","0-1.5","0/0","1/0","-1/0","1e300","3"])for(const access of [`const i:number=${index};print(a[i]);`,`function f(i:number):void{a[i]=1;}f(${index});print(a[0]);`,`print([1,2,3][${index}]);`]){
+  const project=ir("const a:number[]=[10,20,30];"+access),result=generateCppFromIr(project),dir=mkdtempSync(join(directory,"index-")),file=join(dir,"app.cpp"),binary=join(dir,"app");
+  writeFileSync(file,result.cpp);buildIrCpp(result,file,binary,undefined,["-O2"]);
+  const p=spawnSync(binary,[],{encoding:"utf8",timeout:15000});
+  assert.equal(p.signal,"SIGABRT",access+" -> "+p.stdout+p.stderr);assert.equal(p.stdout,"",access);
+ }
+});
 test("IR C++ callbacks en línea sin std::function en filter/map/reduce/toSorted (#458)",()=>{
  const source='const k:number=3;const a:number[]=[5,2,8];print(a.filter((v:number):boolean=>v>k).map((v:number):number=>v*k).reduce((s:number,v:number):number=>s+v,0));print(a.toSorted((x:number,y:number):number=>x-y).join(","));const s:string="!";print(["a","b"].map((x:string):string=>x+s).join(""));';
  const cpp=generateCppFromIr(ir(source)).cpp;
