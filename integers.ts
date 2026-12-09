@@ -23,8 +23,8 @@ import { IrProject, IrFunction, IrInstruction, IrType, IrSource } from "./model"
 export class IntegerInference {
   project: IrProject; numberType: number; integerType: number;
   candidate: boolean[]; known: number[]; definitions: number[]; definitionBlocks: number[];
-  retyped: boolean[]; parameters: boolean[][]; dirty: boolean[];
-  constructor(project: IrProject) { this.parameters = []; this.dirty = []; this.project = project; this.numberType = -1; this.integerType = -1; this.candidate = []; this.known = []; this.definitions = []; this.definitionBlocks = []; this.retyped = []; }
+  retyped: boolean[]; parameters: boolean[][]; dirty: boolean[]; globalOwner: number[];
+  constructor(project: IrProject) { this.globalOwner = []; this.parameters = []; this.dirty = []; this.project = project; this.numberType = -1; this.integerType = -1; this.candidate = []; this.known = []; this.definitions = []; this.definitionBlocks = []; this.retyped = []; }
   // i64 en la tabla de tipos del proyecto (lo crea si no está).
   ensureInteger(): number {
     for (let at: number = 0; at < this.project.types.length; at = at + 1) if (this.project.types[at] == "i64") return at;
@@ -89,6 +89,18 @@ export class IntegerInference {
       this.parameters.push(flags);
     }
   }
+  // #467: una global `number` solo la usa una función (típicamente el inicializador de su
+  // módulo, donde viven los bucles de primer nivel): puede ser i64 como una local.
+  // globalOwner[g] = función que la usa, -1 si ninguna, -2 si varias o si es observable
+  // desde fuera (anotada).
+  findGlobalOwners(): void {
+    const p: IrProject = this.project; this.globalOwner = []; for (const g of p.globals) this.globalOwner.push(-1);
+    for (let f: number = 0; f < p.functions.length; f = f + 1) for (const place of p.functions[f].places) {
+      const g: number = place.global; if (g < 0 || g >= this.globalOwner.length) continue;
+      if (this.globalOwner[g] == -1) this.globalOwner[g] = f; else if (this.globalOwner[g] != f) this.globalOwner[g] = -2;
+    }
+    for (let g: number = 0; g < p.globals.length; g = g + 1) for (const a of p.annotations) if (a.target.moduleId == p.globals[g].source.moduleId && a.target.start < p.globals[g].source.end && a.target.end > p.globals[g].source.start) this.globalOwner[g] = -2;
+  }
   // Lugar del parámetro k de la función f (o -1).
   parameterPlace(f: number, k: number): number {
     let seen: number = 0; const fn: rc<IrFunction> = this.project.functions[f];
@@ -98,7 +110,7 @@ export class IntegerInference {
   // Variables candidatas de f tras el punto fijo local; true si queda alguna.
   analyze(f: number): boolean {
     const fn: rc<IrFunction> = this.project.functions[f];
-    this.candidate = []; for (const place of fn.places) this.candidate.push(place.kind == "local" && !place.parameter && place.global < 0 && place.typeId == this.numberType);
+    this.candidate = []; for (const place of fn.places) this.candidate.push(place.kind == "local" && !place.parameter && (place.global < 0 || (place.global < this.globalOwner.length && this.globalOwner[place.global] == f)) && place.typeId == this.numberType);
     for (let k: number = 0; k < this.parameters[f].length; k = k + 1) if (this.parameters[f][k]) { const place: number = this.parameterPlace(f, k); if (place >= 0 && fn.places[place].kind == "local" && fn.places[place].global < 0 && fn.places[place].typeId == this.numberType) this.candidate[place] = true; }
     for (const place of fn.places) if (place.base >= 0) this.candidate[place.base] = false;
     for (const place of fn.framePlaces) this.candidate[place] = false;
@@ -127,12 +139,48 @@ export class IntegerInference {
     }
     return changed;
   }
+  // #467: `a*b`, `a+b`, `a-b` (number) cuyo resultado solo se usa como índice de un array (o en otra
+  // operación así): se calculan en i64 con saturación (si no caben, el índice es enorme y
+  // el acceso aborta igual que con el double, que ya no sería un índice válido). Así `i*n + j`
+  // no pasa por coma flotante. Los operandos han de ser enteros.
+  saturating(f: number, retyped: boolean[]): boolean[] {
+    const fn: rc<IrFunction> = this.project.functions[f]; const n: number = fn.values.length;
+    let sat: boolean[] = []; let other: boolean[] = []; let index: boolean[] = []; let fed: boolean[] = [];
+    for (let v: number = 0; v < n; v = v + 1) { sat.push(false); other.push(false); index.push(false); fed.push(false); }
+    for (const block of fn.blocks) for (const i of block.instructions) if (this.arithmetic(i, n, retyped)) sat[i.result] = true;
+    for (const block of fn.blocks) {
+      for (const i of block.instructions) for (const v of i.operands) if (v >= 0 && v < n) { if (this.arithmetic(i, n, retyped)) fed[v] = true; else other[v] = true; }
+      if (block.value >= 0 && block.value < n) other[block.value] = true;
+    }
+    for (const place of fn.places) if (place.index >= 0 && place.index < n) {
+      if (place.kind == "index" && place.base >= 0 && this.project.typeDefinitions[fn.places[place.base].typeId].kind == "array") index[place.index] = true; else other[place.index] = true;
+    }
+    for (let v: number = 0; v < n; v = v + 1) if (sat[v] && (other[v] || !(index[v] || fed[v]))) sat[v] = false;
+    let changed: boolean = true;
+    while (changed) {
+      changed = false;
+      for (const block of fn.blocks) for (const i of block.instructions) if (this.arithmetic(i, n, retyped)) {
+        let ok: boolean = sat[i.result];
+        if (ok) for (const v of i.operands) if (!(v >= 0 && v < n && (retyped[v] || sat[v] || this.integral(f, v)))) ok = false;
+        if (!ok && sat[i.result]) { sat[i.result] = false; changed = true; }
+        if (!sat[i.result]) for (const v of i.operands) if (v >= 0 && v < n && sat[v]) { sat[v] = false; changed = true; }
+      }
+    }
+    return sat;
+  }
+  arithmetic(i: rc<IrInstruction>, n: number, retyped: boolean[]): boolean {
+    return i.op == "binary" && i.result >= 0 && i.result < n && i.typeId == this.numberType && (i.text == "+" || i.text == "-" || i.text == "*") && !retyped[i.result];
+  }
+  anyIndexArithmetic(f: number): boolean {
+    for (const block of this.project.functions[f].blocks) for (const i of block.instructions) if (i.op == "binary" && i.typeId == this.numberType && i.text == "*") return true;
+    return false;
+  }
   integerArgument(i: rc<IrInstruction>, k: number): boolean { return i.op == "call" && i.callee >= 0 && k < this.parameters[i.callee].length && this.parameters[i.callee][k]; }
   run(f: number): void {
     const fn: rc<IrFunction> = this.project.functions[f];
     let calls: boolean = false;
     for (const block of fn.blocks) for (const i of block.instructions) for (let k: number = 0; k < i.operands.length; k = k + 1) if (this.integerArgument(i, k)) calls = true;
-    if (!this.analyze(f) && !calls) return;
+    if (!this.analyze(f) && !calls && !this.anyIndexArithmetic(f)) return;
     // Valores que pasan a i64: lecturas de variables enteras y sumas/restas enteras de alguna de ellas.
     this.known = []; for (const value of fn.values) this.known.push(-1);
     this.retyped = []; for (const value of fn.values) this.retyped.push(false);
@@ -143,9 +191,11 @@ export class IntegerInference {
       for (const block of fn.blocks) for (const i of block.instructions) if (i.op == "binary" && (i.text == "+" || i.text == "-") && i.result >= 0 && !this.retyped[i.result] && this.integral(f, i.result) && (this.retyped[i.operands[0]] || this.retyped[i.operands[1]])) { this.retyped[i.result] = true; changed = true; }
     }
     const count: number = this.retyped.length;
+    const sat: boolean[] = this.saturating(f, this.retyped);
+    for (let value: number = 0; value < count; value = value + 1) if (sat[value]) this.retyped[value] = true;
     // Antes de reescribir (los índices de definición cambian al insertar).
     let constants: string[] = []; for (let value: number = 0; value < count; value = value + 1) constants.push(this.isConstant(f, value, 15) ? this.instruction(f, value).text : "");
-    for (let p: number = 0; p < fn.places.length; p = p + 1) if (this.candidate[p]) this.project.functions[f].places[p].typeId = this.integerType;
+    for (let p: number = 0; p < fn.places.length; p = p + 1) if (this.candidate[p]) { this.project.functions[f].places[p].typeId = this.integerType; const g: number = this.project.functions[f].places[p].global; if (g >= 0) this.project.globals[g].typeId = this.integerType; }
     for (let k: number = 0; k < this.parameters[f].length; k = k + 1) if (this.parameters[f][k]) this.project.functions[f].parameterTypes[k] = this.integerType;
     for (let b: number = 0; b < fn.blocks.length; b = b + 1) {
       let rewritten: rc<IrInstruction>[] = [];
@@ -164,6 +214,7 @@ export class IntegerInference {
           }
           else if (!integer && integerConsumer) { const conversion: rc<IrInstruction> = this.convert(f, value, this.integerType, i.source); rewritten.push(conversion); i.operands[k] = conversion.result; }
         }
+        if (i.result >= 0 && i.result < count && sat[i.result]) i.names = ["saturating"];
         if (i.result >= 0 && i.result < count && this.retyped[i.result]) { i.typeId = this.integerType; this.project.functions[f].values[i.result] = this.integerType; }
         rewritten.push(i);
       }
@@ -179,7 +230,7 @@ export function inferIntegers(project: IrProject): IrProject {
   for (let at: number = 0; at < project.types.length; at = at + 1) if (project.types[at] == "number") inference.numberType = at;
   if (inference.numberType < 0) return project;
   inference.integerType = inference.ensureInteger();
-  inference.eligible();
+  inference.eligible(); inference.findGlobalOwners();
   let changed: boolean = true;
   // propagate(f) solo depende de los parámetros de f: se repite si han cambiado.
   for (let f: number = 0; f < project.functions.length; f = f + 1) inference.dirty.push(true);
