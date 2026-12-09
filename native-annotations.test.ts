@@ -117,6 +117,27 @@ test('librería con código nativo: sources a .a cacheado, includeDirs, linkLibr
  writeFileSync(join(lib,'native/cubo.c'),'esto no es C\n');
  r=spawnSync(compiler,['run','--config',config],{cwd:project,encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.notEqual(r.status,0);assert.match(r.stdout+r.stderr,/No se pudo compilar .*cubo\.c/);
 });
+// #444: una cabecera de librería hallada por native.includeDirs entra en la clave de los objetos.
+test('cambiar una cabecera de native.includeDirs recompila: el binario no usa el código antiguo (#444)',()=>{
+ const project=mkdtempSync(join(directory,'header-dep-'));const lib=join(project,'lib');
+ for(const dir of ['native','app'])mkdirSync(join(lib,dir),{recursive:true});
+ const header=(value:number)=>'#pragma once\nnamespace demo { inline double value() { return '+value+'; } }\n';
+ writeFileSync(join(lib,'native/demo.hpp'),header(1));writeFileSync(join(lib,'native/demo_base.hpp'),'#pragma once\ninline double base() { return 10; }\n');
+ writeFileSync(join(lib,'estatic.config.json'),JSON.stringify({name:'demo',native:{includeDirs:['native']}}));
+ writeFileSync(join(lib,'demo.ts'),'@include("demo.hpp")\n@cpp_native("demo::value") export function value():number;\n');
+ writeFileSync(join(project,'main.ts'),'import {value} from "demo/demo";\nprint(value());\n');
+ writeFileSync(join(project,'estatic.config.json'),JSON.stringify({entry:'main.ts',aliases:{demo:'lib'},dependencies:{demo:{url:'file:///no/existe',version:'1.0.0'}},output:{cpp:'build/app.cpp',binary:'build/app'}}));
+ const config=join(project,'estatic.config.json');const env={...process.env,ESTC_ROOT:root,XDG_CACHE_HOME:join(project,'cache')};
+ const run=()=>{const r=spawnSync(compiler,['run','--config',config],{cwd:project,encoding:'utf8',env});assert.equal(r.status,0,r.stdout+r.stderr);return r.stdout.trim().split('\n').pop();};
+ assert.equal(run(),'1');
+ writeFileSync(join(lib,'native/demo.hpp'),header(2));
+ assert.equal(run(),'2','la cabecera cambió y el binario sigue con el valor antiguo');
+ // También las cabeceras que esa cabecera incluye.
+ writeFileSync(join(lib,'native/demo.hpp'),'#pragma once\n#include "demo_base.hpp"\nnamespace demo { inline double value() { return base(); } }\n');
+ assert.equal(run(),'10');
+ writeFileSync(join(lib,'native/demo_base.hpp'),'#pragma once\ninline double base() { return 20; }\n');
+ assert.equal(run(),'20');
+});
 // #215 tanda 4: bindings de la distribución en runtime/bindings/<nombre>/.
 test('binding de la distribución: estatic:zlib compila su .a una vez y solo enlaza -lz si se importa (#215)',()=>{
  const work=mkdtempSync(join(directory,'binding-'));const binding=join(root,'runtime/bindings/zlib');rmSync(join(binding,'.estatic-build'),{recursive:true,force:true});
