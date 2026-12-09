@@ -356,6 +356,30 @@ test("IR C++ rango en bucles contados (#472): copia sin comprobación tras una g
  assert.ok(!grows.cpp.includes("ets::ir::raw_item("),"push dentro del bucle: sin versionar");
  assert.equal(grows.p.stdout,"124\n");
 });
+test("IR C++ índices number en i64 (#467): globales enteras y i*n+j sin coma flotante; saturación fuera de rango y sin cambiar el resto",()=>{
+ const run=(source:string)=>{
+  const result=generateCppFromIr(ir(source)),dir=mkdtempSync(join(directory,"idx-")),file=join(dir,"app.cpp"),binary=join(dir,"app");
+  writeFileSync(file,result.cpp);buildIrCpp(result,file,binary,undefined,["-O2"]);
+  return {cpp:result.cpp,p:spawnSync(binary,[],{encoding:"utf8",timeout:15000})};
+ };
+ const head="const n:number=4;let a:number[]=[];for(let q:number=0;q<16;q=q+1){a.push(q+1);}let s:number=0;";
+ const ok=run(head+"for(let i:number=0;i<n;i=i+1){for(let j:number=0;j<n;j=j+1){s=s+a[i*n+j];a[i*n+j]=0;}}print(s,a[15]);");
+ assert.equal(ok.p.stdout,"1360\n");
+ assert.ok(ok.cpp.includes("Slot<int64_t> ir_g_"),"la global entera pasa a i64");
+ assert.ok(ok.cpp.includes("ets::ir::sat_mul(")&&ok.cpp.includes("ets::ir::sat_add("),"el índice se calcula en i64");
+ assert.ok(!ok.cpp.includes("ets::ir::mul<double>"),"sin multiplicación en double");
+ // Un producto que no es solo índice sigue en double (semántica intacta).
+ const keep=run(head+"let t:number=0;for(let i:number=0;i<n;i=i+1){t=t+i*n+a[i*n];}print(t);");
+ assert.ok(keep.cpp.includes("ets::ir::mul<double>"),"i*n usado como valor sigue en double");
+ assert.equal(keep.p.stdout,"52\n");
+ // Fuera de rango, negativo o con desbordes del producto: aborta como siempre.
+ for(const body of [
+  "for(let i:number=0;i<5;i=i+1){s=s+a[i*n];}",
+  "for(let i:number=0;i<2;i=i+1){s=s+a[i*n-8];}",
+  "let x:number=4000000000;s=s+a[x*x*x];",
+  "let x:number=4000000000;s=s+a[0-x*x*x];",
+ ]){const r=run(head+body+"print(s);");assert.equal(r.p.signal,"SIGABRT",body+" -> "+r.p.stdout+r.p.stderr);assert.equal(r.p.stdout,"",body);}
+});
 test("IR C++ NaN: sort() sin comparador los deja al final sin UB (#469) y Map/Set los encuentran, con -0 igual a +0 (#470)",()=>{
  const source='const nan:number=0/0;const a:number[]=[3,nan,1,nan,2,0-0,0];let b:number[]=[];for(let i:number=0;i<3000;i=i+1){b.push(i%7==0?nan:(i*37)%101);}a.sort();print(a.join(","));b.sort();let tail:number=0;for(let i:number=0;i<3000;i=i+1){if(b[i]!=b[i])tail=tail+1;if(i>0&&b[i]==b[i]&&b[i-1]!=b[i-1])tail=1000000;}print(b[0],tail);print([3,nan,1,2].toSorted().join(","));const m=new Map<number,string>();m.set(nan,"nan");m.set(0,"zero");print(m.has(nan),m.get(nan),m.get(0-0),m.size);m.set(0-0,"negzero");print(m.size,m.get(0));const s=new Set<number>();s.add(nan);s.add(nan);s.add(0);s.add(0-0);print(s.size,s.has(nan),s.has(0-0));';
  const out=execute(source).split("\n");
