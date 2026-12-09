@@ -356,6 +356,14 @@ test("IR C++ rango en bucles contados (#472): copia sin comprobación tras una g
  assert.ok(!grows.cpp.includes("ets::ir::raw_item("),"push dentro del bucle: sin versionar");
  assert.equal(grows.p.stdout,"124\n");
 });
+test("IR C++ NaN: sort() sin comparador los deja al final sin UB (#469) y Map/Set los encuentran, con -0 igual a +0 (#470)",()=>{
+ const source='const nan:number=0/0;const a:number[]=[3,nan,1,nan,2,0-0,0];let b:number[]=[];for(let i:number=0;i<3000;i=i+1){b.push(i%7==0?nan:(i*37)%101);}a.sort();print(a.join(","));b.sort();let tail:number=0;for(let i:number=0;i<3000;i=i+1){if(b[i]!=b[i])tail=tail+1;if(i>0&&b[i]==b[i]&&b[i-1]!=b[i-1])tail=1000000;}print(b[0],tail);print([3,nan,1,2].toSorted().join(","));const m=new Map<number,string>();m.set(nan,"nan");m.set(0,"zero");print(m.has(nan),m.get(nan),m.get(0-0),m.size);m.set(0-0,"negzero");print(m.size,m.get(0));const s=new Set<number>();s.add(nan);s.add(nan);s.add(0);s.add(0-0);print(s.size,s.has(nan),s.has(0-0));';
+ const out=execute(source).split("\n");
+ assert.equal(out[0],"0,0,1,2,3,NaN,NaN");
+ assert.equal(out[1],"0429","NaN al final: 429 NaN (i múltiplo de 7 en 0..2999) y ninguno antes de un número");
+ assert.equal(out[2],"1,2,3,NaN");
+ assert.equal(out[3],"truenanzero2");assert.equal(out[4],"2negzero");assert.equal(out[5],"2truetrue");
+});
 test("IR C++ callbacks en línea sin std::function en filter/map/reduce/toSorted (#458)",()=>{
  const source='const k:number=3;const a:number[]=[5,2,8];print(a.filter((v:number):boolean=>v>k).map((v:number):number=>v*k).reduce((s:number,v:number):number=>s+v,0));print(a.toSorted((x:number,y:number):number=>x-y).join(","));const s:string="!";print(["a","b"].map((x:string):string=>x+s).join(""));';
  const cpp=generateCppFromIr(ir(source)).cpp;
