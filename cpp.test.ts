@@ -327,6 +327,35 @@ test("IR C++ --unchecked: -DETS_UNCHECKED quita la comprobación de rango y la s
  assert.equal(p.stdout,"6331\n");
  assert.ok(result.cpp.includes("ets::ir::item("));
 });
+test("IR C++ rango en bucles contados (#472): copia sin comprobación tras una guarda; fuera de rango y desbordes abortan como antes",()=>{
+ const run=(source:string,flags:string[]=["-O2"])=>{
+  const result=generateCppFromIr(ir(source)),dir=mkdtempSync(join(directory,"ranges-")),file=join(dir,"app.cpp"),binary=join(dir,"app");
+  writeFileSync(file,result.cpp);buildIrCpp(result,file,binary,undefined,flags);
+  return {cpp:result.cpp,p:spawnSync(binary,[],{encoding:"utf8",timeout:15000})};
+ };
+ const head="let a:i64[]=[];for(let q:i64=0;q<8;q=q+1){a.push(q+1);}let n:i64=4;let s:i64=0;";
+ // Dentro de rango: se versiona el bucle y el resultado es el mismo.
+ const ok=run(head+"for(let i:i64=0;i<2;i=i+1){for(let j:i64=0;j<n;j=j+1){s=s+a[i*n+j];a[i*n+j]=0;}}print(s,a[7]);");
+ assert.ok(ok.cpp.includes("ets::ir::raw_item("),"el bucle interior lleva la copia sin comprobación");
+ assert.equal(ok.p.stdout,"360\n");
+ // Cada caso fuera de rango o con desbordes aborta sin salida, con -O2 y -O3.
+ for(const body of [
+  "for(let i:i64=0;i<3;i=i+1){for(let j:i64=0;j<n;j=j+1){s=s+a[i*n+j];}}",
+  "for(let j:i64=0;j<n;j=j+1){s=s+a[j-1];}",
+  "let big:i64=9223372036854775807;for(let j:i64=0;j<2;j=j+1){s=s+a[big+j];}",
+  "let big:i64=3074457345618258603;for(let j:i64=0;j<2;j=j+1){s=s+a[big*3+j];}",
+  "n=9;for(let j:i64=0;j<n;j=j+1){a[j]=1;}",
+ ])for(const flags of [["-O2"],["-O3"]]){
+  const r=run(head+body+"print(s);",flags);
+  assert.equal(r.p.signal,"SIGABRT",body+" -> "+r.p.stdout+r.p.stderr);assert.equal(r.p.stdout,"",body);
+ }
+ // Justo en el límite: 8 elementos y j<8 cabe; j<9 no.
+ assert.equal(run(head+"n=8;for(let j:i64=0;j<n;j=j+1){s=s+a[j];}print(s);").p.stdout,"36\n");
+ // Un bucle que cambia la longitud del array no se versiona y se comporta como siempre.
+ const grows=run(head+"for(let j:i64=0;j<n;j=j+1){a.push(a[j]);}print(a.length,a[11]);");
+ assert.ok(!grows.cpp.includes("ets::ir::raw_item("),"push dentro del bucle: sin versionar");
+ assert.equal(grows.p.stdout,"124\n");
+});
 test("IR C++ callbacks en línea sin std::function en filter/map/reduce/toSorted (#458)",()=>{
  const source='const k:number=3;const a:number[]=[5,2,8];print(a.filter((v:number):boolean=>v>k).map((v:number):number=>v*k).reduce((s:number,v:number):number=>s+v,0));print(a.toSorted((x:number,y:number):number=>x-y).join(","));const s:string="!";print(["a","b"].map((x:string):string=>x+s).join(""));';
  const cpp=generateCppFromIr(ir(source)).cpp;
