@@ -18,7 +18,7 @@ termina antes de escribir el resultado; no deja C++ parcial al fallar.
 chequeos estructurales de esta frontera no sustituyen al verificador nativo ni
 convierten `--from-ir` en un deserializador para entradas hostiles.
 
-API pública, exportada desde `src/compiler.ts`:
+API pública del backend:
 
 ```ts
 const { cpp, headers, runtimeBackends, capabilities } = generateCppFromIr(project);
@@ -44,9 +44,8 @@ un `E4104` no se transforma en una autorización para invocar efectos opacos.
 Tampoco se permite borrar ownership al convertir un recurso a una interfaz
 que el frontend declara copiable.
 
-HTTP reutiliza `ets_http_httplib.hpp` por defecto y `ets_http_drogon.hpp` con
-`@cpp_drogon`. Se selecciona un wrapper por unidad generada, igual que en el
-backend histórico. Ambos admiten registro de rutas, parámetros, headers,
+HTTP reutiliza `ets_http_httplib.hpp` por defecto y `ets_http_drogon.hpp` al importar
+`estatic:http/drogon`. Se usa un solo wrapper por unidad generada. Ambos admiten registro de rutas, parámetros, headers,
 consulta de request, respuestas encadenadas y `listen(port)`/`listen(host,port)`.
 `Server` es move-only en el contrato nativo y se presta para invocar sus métodos.
 Los adapters retienen el callback por valor y pasan vistas de Request/Response
@@ -58,22 +57,19 @@ sin exigir excepciones de C++. Se preserva la diferencia existente de queries:
 httplib URL-decodea y Drogon consulta el texto crudo. Las pruebas HTTP ejercitan
 ambos comportamientos reales en loopback, no un sustituto del runtime.
 
-El [CLI general de bootstrap](../CLI.md) conecta el recorrido completo:
+El [driver `etsc`](../CLI.md) conecta el recorrido completo:
 
 ```sh
-estc run examples/interface.ts
-estc build examples/express-style-server.ts
-estc run --config estatic.config.json
+etsc run examples/interface.ts
+etsc build examples/express-style-server.ts
+etsc run --config estatic.config.json
 ```
 
 ## Reutilización
 
-- `cpp-types.ts`: representación de escalares y tipos propios del runtime.
-- `runtime-callees.ts`: mismos nombres runtime para el backend histórico y éste.
-- `runtimeBackendsForCalls` y `TERMINAL_METHODS`: metadatos compartidos de `src/`.
-- `ets_runtime.hpp`, `ets_string.hpp`, `ets_collections.hpp`, `ets_optional.hpp`,
-  `ets_async.hpp`, `ets_file.hpp` y demás servicios existentes según su uso.
-- `ets::Task`/`syncWait` y libuv para suspensión, ejecución diferida y event loop.
+El backend usa los servicios del runtime (`ets_runtime.hpp`, `ets_string.hpp`,
+`ets_collections.hpp`, `ets_optional.hpp`, `ets_async.hpp`, `ets_file.hpp`…) y
+`ets::Task`/`syncWait` sobre libuv.
 
 `runtime/ets_ir.hpp` sólo adapta almacenamiento, flags de inicialización y
 operaciones numéricas del IR. No implementa otro scheduler, filesystem ni
@@ -110,16 +106,10 @@ payload propietario de un contenedor consumido.
 
 ## Límites explícitos
 
-- `backendEscape` (`@cppgen`) se rechaza: aún no hay una etapa de ejecución del
-  generador desde el IR. No se interpreta como una llamada ordinaria.
-- Los decoradores de ABI externo C++ (`@cpp_name`, `@cpp_type`, `@include` y `@link`) se
-  rechazan: no se confunden sus layouts externos con los records internos.
+- `@cpp_name`, `@cpp_type`, `cpp_header`, `cpp_link` y `cpp_include` (ABI externa)
+  se rechazan con `ABI externo no implementado`.
 - Las capacidades runtime sin binding explícito, como `io_uring`, se rechazan.
   La existencia de una API en el frontend no demuestra por sí sola su soporte.
-- `Timer` no copiable requiere cerrar el contrato de ownership/copia que hoy
-  publica el frontend/IR. No se introduce shared ownership para evitar el error.
-- El CLI histórico, su caché incremental y sus perfiles de optimización no se
-  sustituyen. Esta entrada genera una unidad C++; no se anuncia cierre del corpus.
 
 ## Dependencias y verificación
 
@@ -137,32 +127,9 @@ o con ptrace puede repetirse con `ESTATIC_TEST_DISABLE_LSAN=1`: esto desactiva
 sólo el comprobador de fugas dentro de ese binario de pruebas. No modifica el
 C++ entregado por el backend ni demuestra ausencia de fugas.
 
-## Validación de interfaces, HTTP y CLI (2026-10-25)
+## Pruebas
 
-| Comprobación | Resultado |
-|---|---|
-| Backend, HTTP real y CLI de bootstrap | **75/75**, sin fallos ni skips |
-| Lowering/verificador nativo, incluidos dispatches corruptos | **133/133** |
-| Checker nativo, seguridad y efectos | **1376/1376** |
-| Tipos C++, backend histórico, selección de runtime y docs | **181/181** |
-| Corpus: generación, compilación y enlace, sin ejecutar ejemplos | **126/130 fuentes válidos**; el ejemplo negativo esperado se rechaza |
-| Servidores HTTP | Rutas, path/query/header, POST, DELETE, status y JSON con **httplib y Drogon reales** |
-| Cliente HTTP | GET/POST reales con **libcurl**, corutinas y Result |
-| CLI | Fuente → IR → C++ → binario; JSON → C++; config, aliases, raíces, caché, argumentos, errores y exit code |
-| ASan/UBSan | Pasan ownership/aritmética y copias recursivas de interfaces; sólo LSan desactivado por restricción de `/proc`/ptrace |
-
-Para esta validación se prepararon localmente libuv v1.48.0, Drogon v1.9.11,
-Trantor (submódulo de Drogon) y JsonCpp 1.9.6. El cliente usó libcurl del sistema.
-Las bibliotecas se instalaron bajo `build/libs/`, sin cambiar paquetes del sistema.
-La suite se ejecutó con `TMPDIR` dentro del workspace y
-`ESTATIC_TEST_DISABLE_LSAN=1`. Las dependencias locales no forman parte del commit.
-
-Los cuatro fuentes válidos todavía rechazados pertenecen a capacidades ajenas a
-interfaces y HTTP: `comptime-overloads/main` (`@cppgen`),
-`memory-safe-timer`, `libc.lib` y `libraries-demo` (ABI externa). El audit sale
-con código 1 mientras queden estas capacidades pendientes. Compilar los 126
-fuentes no certifica su ejecución: los resultados de ejecución se verifican en
-las pruebas del backend, incluidos los servidores y el cliente HTTP locales.
-
-La suite global anterior pasó **3706/3706** antes de esta ampliación; esa cifra
-es histórica y no se presenta como una ejecución global del cambio actual.
+```sh
+npm run test:bootstrap:ir
+npm run test:bootstrap:ir:cpp
+```
