@@ -34,6 +34,8 @@ function userIrMessage(message: string): string {
   return "etsc todavía no sabe generar código para esto: " + message + "\nnota: el programa pasó la comprobación de tipos; es una limitación del compilador\nayuda: reescribe esta parte de otra forma o abre una issue con este ejemplo";
 }
 
+// Símbolos que son un sitio en memoria (no funciones, clases ni módulos).
+function localValue(kind: string): boolean { return ["VariableDeclaration","UsingDeclaration","ArrayBinding","ObjectBinding","Parameter","ClassField","InterfaceField","receiver"].includes(kind); }
 export class IrLowering {
   interfaceFrom: number[]; interfaceTo: number[];
   dispatchInterfaces: number[]; dispatchNames: string[]; dispatchSignatures: number[];
@@ -681,7 +683,7 @@ export class IrLowering {
     if (kind == NodeKind.IndexExpression) return this.emit("load",typeId,[],this.rootPlace(id),-1,"",id);
     if (kind == NodeKind.MemberExpression) return this.memberValue(id,typeId);
     if (kind == NodeKind.TemplateLiteralExpression) {
-      let values: number[] = []; for (const e of n.edges) if (e.role == EdgeRole.Parts) values.push(this.emit("constant",this.typeId("string",id),[],-1,-1,this.decodeTemplatePart(this.attributeOf(e.node,AttributeKind.Value)),e.node)); else if (e.role == EdgeRole.Expressions) values.push(this.convert(this.expression(e.node),this.typeId("string",id),e.node));
+      let values: number[] = []; for (const e of n.edges) if (e.role == EdgeRole.Parts) values.push(this.emit("constant",this.typeId("string",id),[],-1,-1,this.decodeTemplatePart(this.attributeOf(e.node,AttributeKind.Value)),e.node)); else if (e.role == EdgeRole.Expressions) values.push(this.convert(this.readValue(this.expression(e.node),e.node),this.typeId("string",id),e.node));
       let result: number = values[0]; for (let at: number = 1; at < values.length; at = at+1) result = this.emit("binary",typeId,[result,values[at]],-1,-1,"+",id); return result;
     }
     if (kind == NodeKind.IdentifierExpression) return this.functionIdentifier(id,typeId);
@@ -803,17 +805,49 @@ export class IrLowering {
     this.emit("store",-1,[value],p,-1,"",id);
     return n.get(AttributeKind.Prefix) == "true" ? value : previous;
   }
+  // ¿Se puede prestar `id` antes de bifurcar? Solo una variable o un campo con su tipo
+  // declarado: uno estrechado por la condición (a != undefined ? a : z) puede no existir aún.
+  stablePlace(id: number): boolean {
+    const kind: NodeKind = this.kindOf(id); let symbol: number = -1;
+    if (kind == NodeKind.IdentifierExpression) symbol = this.reference(id);
+    else if (kind == NodeKind.MemberExpression && !this.chainCall(id) && this.attributeOf(id,AttributeKind.Optional) != "true" && this.stablePlace(bindingChild(this.node(id),EdgeRole.Object))) symbol = this.checked.files[this.module].members[id];
+    return symbol >= 0 && localValue(this.binding.symbols[symbol].kind) && memoryValue(this.checked.symbolTypes[symbol]) == memoryValue(this.checked.files[this.module].types[id]);
+  }
+  // f(c ? a : b) con un parámetro constRef<T> (estatic_ts#503). Un préstamo hecho dentro de
+  // una rama no vale en la unión: entre variables se prestan las dos antes de bifurcar (sin
+  // copiar); si una rama crea un valor, se elige el valor y se presta ese temporal.
+  borrowedConditional(id: number, condition: number, yes: number, no: number, typeId: number): number {
+    const formal: string = this.result.types[typeId];
+    if (!this.stablePlace(yes) || !this.stablePlace(no)) {
+      const chosen: number = this.conditional(id,condition,yes,no,this.result.typeDefinitions[typeId].arguments[0],"");
+      const held: number = this.local(-1,this.valueType(chosen),false,id); this.emit("store",-1,[chosen],held,-1,"",id); this.track(held);
+      return this.emit("borrow",typeId,[],held,-1,"constRef",id);
+    }
+    const value: number = this.expression(condition);
+    const left: number = this.argumentValue(yes,formal); const right: number = this.argumentValue(no,formal);
+    const p: number = this.local(-1,typeId,false,id); const a: number = this.newBlock(id); const b: number = this.newBlock(id); const join: number = this.newBlock(id);
+    this.terminate("branch",value,[a,b],id);
+    this.block = a; this.emit("store",-1,[left],p,-1,"",id); this.terminate("jump",-1,[join],id);
+    this.block = b; this.emit("store",-1,[right],p,-1,"",id); this.terminate("jump",-1,[join],id);
+    this.block = join; return this.emit("load",typeId,[],p,-1,"",id);
+  }
+  // Un ternario anidado en otro que elige un valor también elige el valor, no un préstamo.
+  branchValue(id: number, typeId: number): number {
+    const n = this.node(id); if (n.kind != NodeKind.TernaryExpression || this.result.typeDefinitions[typeId].kind == "constRef" || memoryMode(this.checked.files[this.module].types[id]) != "constRef") return this.expression(id);
+    return this.conditional(id,bindingChild(n,EdgeRole.Condition),bindingChild(n,EdgeRole.ThenBranch),bindingChild(n,EdgeRole.ElseBranch),typeId,"");
+  }
   conditional(id: number, condition: number, yes: number, no: number, typeId: number, logical: string): number {
+    if (logical == "" && this.result.typeDefinitions[typeId].kind == "constRef") return this.borrowedConditional(id,condition,yes,no,typeId);
     const value: number = this.expression(condition);
     // Void branches have effects but no value to store at the join.
     const p: number = this.result.types[typeId] == "void" ? -1 : this.local(-1,typeId,false,id);
     const a: number = this.newBlock(id); const b: number = this.newBlock(id); const join: number = this.newBlock(id);
     this.terminate("branch",value,[a,b],id);
     this.block = a;
-    const left: number = logical == "||" ? value : this.expression(yes);
+    const left: number = logical == "||" ? value : this.branchValue(yes,typeId);
     if (p >= 0) this.emit("store",-1,[this.convert(left,typeId,id)],p,-1,"",id); this.terminate("jump",-1,[join],id);
     this.block = b;
-    const right: number = logical == "&&" ? value : this.expression(logical == "||" ? yes : no);
+    const right: number = logical == "&&" ? value : this.branchValue(logical == "||" ? yes : no,typeId);
     if (p >= 0) this.emit("store",-1,[this.convert(right,typeId,id)],p,-1,"",id); this.terminate("jump",-1,[join],id);
     this.block = join; if (p < 0) return -1;
     this.track(p); return this.emit(this.result.typeDefinitions[typeId].resource ? "move" : "load",typeId,[],p,-1,"",id);
@@ -948,7 +982,8 @@ export class IrLowering {
             const previousModule: number = this.module; this.module = owner;
             const context: number = this.contextFrom.length;
             for (let at: number = 0; at < this.result.functions[callee].substitutionFrom.length; at = at+1) { this.contextFrom.push(this.result.functions[callee].substitutionFrom[at]); this.contextTo.push(this.result.functions[callee].substitutionTo[at]); }
-            value = this.expression(this.childOf(nodes[p],EdgeRole.DefaultValue));
+            // Un constRef<T> con valor por defecto presta un temporal, como un argumento (estatic_ts#503).
+            value = this.argumentValue(this.childOf(nodes[p],EdgeRole.DefaultValue),formal);
             while (this.contextFrom.length > context) { this.contextFrom.pop(); this.contextTo.pop(); }
             this.module = previousModule; value = this.convert(value,expected,id);
           } else if (genericBase(formal) == "Optional") value = this.emit("none",expected,[],-1,-1,"",id);
