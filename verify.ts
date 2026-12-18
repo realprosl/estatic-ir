@@ -7,15 +7,13 @@ import { numericType, primitiveType, nativeNumericLiteral, nativeInteger64, nati
 import { irNumericWidth, irNumericKind, irNumericSigned, irNumericConstant } from "./type-traits";
 import { verifyOwnershipRoutes } from "./verify-ownership";
 import { IrTypeFacts } from "./borrows";
+import { irOperation, irOperationProblem } from "./operations";
 import { verifyBorrowRoutes } from "./verify-borrows";
 import { irPlacePaths, irInitialPlace } from "./verify-memory";
 import { irAssignable, irElement, verifyShapeInstruction } from "./verify-shapes";
 
 // Fuera de instruction(): un array literal se construye en cada evaluación.
-const accessOps: string[] = ["store","load","address","move","borrow","dropRemaining"];
 const shapeOps: string[] = ["aggregate","record","property","extractIndex","emptyRecord","collection","isPresent","unwrap","typeTag","typeTest","iterator","iterHasNext","iterNext","some","result","variant"];
-const placeOps: string[] = ["load","store","address","move","borrow","dropRemaining","iterator"];
-const mutatingOps: string[] = ["store","move","dropRemaining"];
 class IrPredecessors {
   blocks: number[];
   constructor() { this.blocks = []; }
@@ -70,15 +68,15 @@ export class IrVerifier {
     return false;
   }
   instruction(f: constRef<IrFunction>, i: constRef<IrInstruction>): void {
-    const hasResult: boolean = i.result >= 0;
+    const hasResult: boolean = i.result >= 0; const found: number = this.issues.length; const access: string = irOperation(i.op)?.access ?? "";
     if (hasResult && (!this.value(f,i.result) || !this.typeId(i.typeId) || f.values[i.result] != i.typeId || this.project.types[i.typeId] == "void")) this.error(i.source,"Resultado/tipo inválido");
     const resultType: string = this.typeId(i.typeId) ? this.project.types[i.typeId] : "!invalid";
     const a: string = i.operands.length > 0 ? this.operandType(f,i.operands[0]) : "";
     const b: string = i.operands.length > 1 ? this.operandType(f,i.operands[1]) : "";
-    if (accessOps.includes(i.op)) {
+    if (access != "" && i.op != "iterator") {
       if ((i.place) < 0 || i.place >= f.places.length) { this.error(i.source,"Place inexistente"); return; }
       const mutableBorrow: boolean = i.op == "address" || (i.op == "borrow" && this.typeId(i.typeId) && this.project.typeDefinitions[i.typeId].kind == "ref");
-      if ((mutableBorrow || mutatingOps.includes(i.op)) && this.readonlyPlace(f,i.place)) this.error(i.source,"Mutación/préstamo mutable a través de un place readonly");
+      if ((mutableBorrow || access == "write") && this.readonlyPlace(f,i.place)) this.error(i.source,"Mutación/préstamo mutable a través de un place readonly");
       if (i.op == "move" && (i.operands.length != 0 || !hasResult || i.typeId != f.places[i.place].typeId)) this.error(i.source,"Move incompatible");
       if (i.op == "borrow" && (i.operands.length != 0 || !hasResult || !["ref","constRef"].includes(this.project.typeDefinitions[i.typeId].kind) || this.project.typeDefinitions[i.typeId].arguments[0] != f.places[i.place].typeId)) this.error(i.source,"Borrow incompatible");
       if (i.op == "dropRemaining" && (i.operands.length != 0 || hasResult || i.typeId != -1 || !this.project.typeDefinitions[f.places[i.place].typeId].resource)) this.error(i.source,"Drop incompatible");
@@ -174,9 +172,9 @@ export class IrVerifier {
     } else if (i.op == "intrinsic") {
       if (!["print","write","printError","writeError"].includes(i.text) || resultType != "void" || hasResult) this.error(i.source,"Intrínseco sin contrato");
       for (const operand of i.operands) if (this.operandType(f,operand) == "!invalid" || this.operandType(f,operand) == "void") this.error(i.source,"Argumento intrínseco inválido");
-    } else this.error(i.source,"Opcode desconocido: "+i.op);
-    if (!placeOps.includes(i.op) && i.place != -1) this.error(i.source,"Place inesperado");
-    if (i.op != "call" && i.op != "taskCreate" && i.op != "backendEscape" && i.op != "closure" && i.callee != -1) this.error(i.source,"Callee inesperado");
+    }
+    // Lo común a todas las operaciones sale de la tabla (#511); arriba, lo propio de cada una.
+    if (this.issues.length == found) { const problem: string = irOperationProblem(i.op,i.operands.length,hasResult,resultType == "void",i.place,i.callee); if (problem != "") this.error(i.source,problem); }
   }
   dominates(definition: number, block: number): boolean {
     return this.domIn[definition] >= 0 && this.domIn[block] >= 0 && this.domIn[definition] <= this.domIn[block] && this.domOut[block] <= this.domOut[definition];

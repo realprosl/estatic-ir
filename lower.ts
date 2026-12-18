@@ -1,5 +1,6 @@
 import {profileBegin,profileEnd} from "../analysis/index";
 import { IrDispatch, IrCleanupScope, IrRuntimeContract, IrType, IrSource, IrPlace, IrInstruction, IrBlock, IrFunction, IrModule, IrIssue, IrProject, IrAnnotation } from "./model";
+import { irOperations, irOperationIndex } from "./operations";
 import { ModuleGraph, claimGraph } from "../modules/index";
 import { BindingResult, bindingChild } from "../binder/index";
 import { tupleRest, bytesType, typedArrayElement, CheckResult, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
@@ -392,19 +393,7 @@ export class IrLowering {
     let value: number = -1;
     if (typeId >= 0 && this.result.types[typeId] != "void") { value = this.result.functions[this.currentFunction].values.length; this.result.functions[this.currentFunction].values.push(typeId); }
     let instruction: rc<IrInstruction> = new IrInstruction(op,value,typeId,this.source(id));
-    // Primero las más frecuentes; una constante no tiene efectos.
-    if (op == "constant") instruction.effects = [];
-    else if (op == "load") instruction.effects = ["read"];
-    else if (op == "store") instruction.effects = ["write","drop-previous"];
-    else if (op == "move") instruction.effects = ["transfer"];
-    else if (op == "own") instruction.effects = ["allocate"];
-    else if (op == "borrow" || op == "address") instruction.effects = ["borrow"];
-    else if (op == "call" || op == "callIndirect" || op == "interfaceCall") instruction.effects = ["invoke"];
-    else if (op == "runtimeCall") instruction.effects = ["runtime"];
-    else if (op == "dropValue" || op == "dropRemaining" || op == "dropFrame") instruction.effects = ["destroy"];
-    else if (op == "taskCreate") instruction.effects = ["allocate","defer"];
-    else if (op == "backendEscape") instruction.effects = ["opaque","backend:cpp"];
-    else if (op == "typeTest" || op == "unwrap") instruction.effects = ["inspect"];
+    const known: number = irOperationIndex(op); if (known >= 0) instruction.effects = irOperations[known].effects;
     instruction.operands = operands; instruction.place = place; instruction.callee = callee; instruction.text = text;
     this.result.functions[this.currentFunction].blocks[this.block].instructions.push(instruction); return value;
   }
