@@ -55,13 +55,19 @@ export class IrIssue {
   code: string; message: string; source: rc<IrSource>;
   constructor(code: string, message: string, source: rc<IrSource>) { this.code = code; this.message = message; this.source = source; }
 }
+// Punto de entrada de un hilo (#445): `new Worker("file")` ejecuta estos inicializadores.
+export class IrWorker {
+  file: string; initializationOrder: number[]; finalizationOrder: number[];
+  constructor(file: string) { this.file = file; this.initializationOrder = []; this.finalizationOrder = []; }
+}
 export class IrProject {
+  workers: IrWorker[];
   dispatches: IrDispatch[];
   effectContracts: IrEffectContract[]; annotations: IrAnnotation[];
   runtimeContracts: IrRuntimeContract[];
   typeDefinitions: rc<IrType>[]; finalizationOrder: number[];
   types: string[]; modules: IrModule[]; globals: rc<IrPlace>[]; functions: rc<IrFunction>[]; initializationOrder: number[]; entry: number; diagnostics: IrIssue[]; success: boolean;
-  constructor() { this.dispatches = []; this.effectContracts = []; this.annotations = []; this.runtimeContracts = []; this.typeDefinitions = []; this.finalizationOrder = []; this.types = []; this.modules = []; this.globals = []; this.functions = []; this.initializationOrder = []; this.entry = -1; this.diagnostics = []; this.success = false; }
+  constructor() { this.workers = []; this.dispatches = []; this.effectContracts = []; this.annotations = []; this.runtimeContracts = []; this.typeDefinitions = []; this.finalizationOrder = []; this.types = []; this.modules = []; this.globals = []; this.functions = []; this.initializationOrder = []; this.entry = -1; this.diagnostics = []; this.success = false; }
 }
 
 // Concrete method identities for structural interface dispatch, resolved by the producer.

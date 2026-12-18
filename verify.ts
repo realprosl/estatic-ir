@@ -419,7 +419,9 @@ export class IrVerifier {
     for (const initializer of this.project.initializationOrder) {
       if (!initializers.includes(initializer) || seen.includes(initializer)) this.error(source,"Orden de inicialización inválido"); seen.push(initializer);
     }
-    if (seen.length != initializers.length || !initializers.includes(this.project.entry)) this.error(source,"Entrada u orden de inicialización incompleto");
+    // Con workers, un módulo puede ejecutarse solo en un hilo, o en ninguno si solo aporta tipos.
+    for (const worker of this.project.workers) { let own: number[] = []; for (const initializer of worker.initializationOrder) { if (!initializers.includes(initializer) || own.includes(initializer)) this.error(source,"Orden de inicialización de worker inválido"); own.push(initializer); } if (own.length == 0) this.error(source,"Worker sin módulos"); }
+    if ((this.project.workers.length == 0 && seen.length != initializers.length) || !seen.includes(this.project.entry)) this.error(source,"Entrada u orden de inicialización incompleto");
     for (const p of this.project.globals) if (!this.typeId(p.typeId) || this.project.types[p.typeId] == "void") this.error(p.source,"Tipo de global inválido");
     return this.issues;
   }

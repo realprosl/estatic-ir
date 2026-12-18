@@ -23,6 +23,11 @@ export function formatIr(project: IrProject): string {
   let output: string[] = ['{"dispatches":['+dispatches.join(",")+"],\"annotations\":["+annotations.join(",")+"],"+formatContracts(project)+",\"format\":\"ets-ir-2\",\"success\":"+bindingBoolean(project.success)+",\"types\":["+types.join(",")+"],\"typeDefinitions\":["+definitions.join(",")+"],\"runtimeContracts\":["+contracts.join(",")+"],\"entry\":"+numberToString(project.entry)+",\"initializationOrder\":"+bindingNumbers(project.initializationOrder)+",\"finalizationOrder\":"+bindingNumbers(project.finalizationOrder)+",\"modules\":["];
   let comma: string = "";
   for (const module of project.modules) { output.push(comma+"{\"id\":"+quoteSource(module.id)+",\"sourceHash\":"+quoteSource(module.sourceHash)+",\"file\":"+quoteSource(module.file)+",\"initializer\":"+numberToString(module.initializer)+",\"finalizer\":"+numberToString(module.finalizer)+"}"); comma = ","; }
+  // Solo si hay workers: el IR de los demás programas no cambia.
+  if (project.workers.length > 0) {
+    output.push("],\"workers\":["); comma = "";
+    for (const worker of project.workers) { output.push(comma+"{\"file\":"+quoteSource(worker.file)+",\"initializationOrder\":"+bindingNumbers(worker.initializationOrder)+",\"finalizationOrder\":"+bindingNumbers(worker.finalizationOrder)+"}"); comma = ","; }
+  }
   output.push("],\"globals\":["); comma = "";
   for (const p of project.globals) { output.push(comma+"{\"symbolId\":"+quoteSource(p.symbolId)+",\"kind\":"+quoteSource(p.kind)+",\"base\":"+numberToString(p.base)+",\"index\":"+numberToString(p.index)+",\"field\":"+numberToString(p.field)+",\"typeId\":"+numberToString(p.typeId)+",\"source\":"+formatIrSource(p.source)+"}"); comma = ","; }
   output.push("],\"functions\":["); comma = "";
