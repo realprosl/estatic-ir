@@ -66,7 +66,7 @@ export class IntegerInference {
     return result;
   }
   convert(f: number, value: number, typeId: number, source: rc<IrSource>): rc<IrInstruction> {
-    const result: number = this.project.functions[f].values.length; this.project.functions[f].values.push(typeId);
+    const result: number = this.project.functions[f].values.length; this.project.functions[f].values.push(typeId); if (this.project.functions[f].asynchronous) this.project.functions[f].frameValues.push(result);
     let conversion: rc<IrInstruction> = new IrInstruction("convert", result, typeId, source); conversion.operands.push(value); return conversion;
   }
   // Parámetros enteros: solo funciones cuyas llamadas son todas directas y del mismo
@@ -209,7 +209,7 @@ export class IntegerInference {
           if (integer && !integerConsumer && !comparison) { const conversion: rc<IrInstruction> = this.convert(f, value, this.numberType, i.source); rewritten.push(conversion); i.operands[k] = conversion.result; }
           else if (!integer && integerConsumer && value >= 0 && value < count && constants[value] != "") {
             // Una constante entera se repite directamente como i64 (sin conversión).
-            const result: number = this.project.functions[f].values.length; this.project.functions[f].values.push(this.integerType);
+            const result: number = this.project.functions[f].values.length; this.project.functions[f].values.push(this.integerType); if (this.project.functions[f].asynchronous) this.project.functions[f].frameValues.push(result);
             let constant: rc<IrInstruction> = new IrInstruction("constant", result, this.integerType, i.source); constant.text = constants[value]; rewritten.push(constant); i.operands[k] = result;
           }
           else if (!integer && integerConsumer) { const conversion: rc<IrInstruction> = this.convert(f, value, this.integerType, i.source); rewritten.push(conversion); i.operands[k] = conversion.result; }

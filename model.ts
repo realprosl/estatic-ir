@@ -1,3 +1,5 @@
+// Las operaciones forman parte del contrato con los backends.
+export { irOperationIndex, irOperations, IrOperation } from "./operations";
 // Backend-independent identities. All indices belong to this IR project/function.
 export class IrSource {
   // Su texto en ets-ir-2: los orígenes se comparten entre instrucciones.

@@ -1,3 +1,4 @@
+import { irOperation } from "./operations";
 import { IrSource, IrProject, IrFunction, IrIssue } from "./model";
 
 // Validate table references before any dataflow pass indexes through them.
@@ -53,7 +54,7 @@ export function verifyIrTables(project: constRef<IrProject>): IrIssue[] {
     for (const block of f.blocks) {
       for (const target of block.targets) if (target < 0 || target >= f.blocks.length) issues.push(new IrIssue("IR_INVALID","Destino de bloque inexistente",block.source));
       for (const i of block.instructions) {
-        if ((i.typeId) < -1 || i.typeId >= count || (i.typeId == -1 && !["store","dropValue","dropRemaining","dropFrame","endBorrow"].includes(i.op))) issues.push(new IrIssue("IR_INVALID","Tipo de instrucción inválido",i.source));
+        if ((i.typeId) < -1 || i.typeId >= count || (i.typeId == -1 && (irOperation(i.op)?.typed ?? true))) issues.push(new IrIssue("IR_INVALID","Tipo de instrucción inválido",i.source));
         for (const operand of i.operands) if (operand < 0 || operand >= f.values.length) issues.push(new IrIssue("IR_INVALID","Operando inexistente",i.source));
       }
     }
