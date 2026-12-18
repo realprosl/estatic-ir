@@ -1,7 +1,8 @@
 import {profileBegin,profileEnd} from "../analysis/index";
-import { IrDispatch, IrCleanupScope, IrRuntimeContract, IrType, IrSource, IrPlace, IrInstruction, IrBlock, IrFunction, IrModule, IrIssue, IrProject, IrAnnotation } from "./model";
+import { IrDispatch, IrCleanupScope, IrRuntimeContract, IrType, IrSource, IrPlace, IrInstruction, IrBlock, IrFunction, IrModule, IrIssue, IrProject, IrAnnotation, IrWorker } from "./model";
 import { irOperations, irOperationIndex } from "./operations";
-import { ModuleGraph, claimGraph } from "../modules/index";
+import { ModuleGraph, claimGraph, workerLibrary } from "../modules/index";
+import { linkWorkers } from "./workers";
 import { BindingResult, bindingChild } from "../binder/index";
 import { tupleRest, bytesType, typedArrayElement, CheckResult, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
 import { AstNode, NodeKind, EdgeRole, AttributeKind, nodeKindName, operatorMethodNames } from "../parser/index";
@@ -679,6 +680,7 @@ export class IrLowering {
     if (kind == NodeKind.ArrowFunctionExpression) return this.closureValue(this.module,id,this.result.types[typeId],id);
     if (kind == NodeKind.NamedArgumentExpression) return this.expression(bindingChild(n,EdgeRole.Value));
     if (kind == NodeKind.SatisfiesExpression) return this.expression(bindingChild(n,EdgeRole.Operand));
+    if (kind == NodeKind.AsExpression && this.workerData(bindingChild(n,EdgeRole.Expression))) return this.runtime("worker.data",typeId,[],id,["runtime","read"]);
     if (kind == NodeKind.AsExpression) return this.convert(this.expression(bindingChild(n,EdgeRole.Expression)),typeId,id);
     if (kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "typeof" && this.dynamicTypeof(bindingChild(n,EdgeRole.Operand))) return this.typeofValue(id,bindingChild(n,EdgeRole.Operand),typeId);
     if (kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "typeof") {
@@ -1513,15 +1515,43 @@ export class IrLowering {
     const file: string = this.graph.modules[module].file;
     return this.graph.prelude.includes(file) || (this.graph.library != "" && file.startsWith(this.graph.library+"/"));
   }
+  // `workerData as T` de estatic:worker_threads (#445): T dice cómo leer los bytes recibidos.
+  workerData(id: number): boolean {
+    if (this.graph.library == "") return false;
+    const symbol: number = canonicalSymbol(this.checked.files[this.module].types[id]); if (symbol < 0 || this.binding.symbols[symbol].name != "WorkerData") return false;
+    return this.graph.modules[this.binding.symbols[symbol].module].file == workerLibrary(this.graph.library);
+  }
   registerFunction(id: number): void {
     for (const e of this.node(id).edges) if (e.role == EdgeRole.TypeParameters) return;
     this.ensureFunction(this.module,id,this.checked.files[this.module].types[id]);
+  }
+  // Un import que solo trae tipos no ejecuta el módulo, como en TypeScript. Importa con
+  // workers: el programa puede compartir un tipo con el fichero del worker sin ejecutarlo.
+  importsValues(module: number, node: number): boolean {
+    let specifiers: number = 0;
+    for (const edge of this.graph.modules[module].cached.result.ast.nodes[node].edges) if (edge.role == EdgeRole.Specifiers) {
+      specifiers = specifiers+1; const symbol: number = this.binding.files[module].declarations[edge.node];
+      if (symbol < 0 || this.binding.symbols[symbol].namespaceModule >= 0 || this.binding.symbols[symbol].values) return true;
+    }
+    return specifiers == 0;
+  }
+  // Módulos que ejecuta un hilo: el prelude y lo que alcanza su fichero de entrada.
+  threadOrder(entry: string): number[] {
+    this.result.initializationOrder = []; for (let m: number = 0; m < this.graph.modules.length; m = m+1) this.orderState[m] = 0;
+    for (let m: number = 0; m < this.graph.modules.length; m = m+1) if (this.graph.prelude.includes(this.graph.modules[m].file) || this.graph.modules[m].file == entry) this.order(m);
+    return this.result.initializationOrder;
+  }
+  usesWorkers(): boolean { const library: string = workerLibrary(this.graph.library); for (const module of this.graph.modules) if (library != "" && module.file == library) return true; return false; }
+  finalizers(initialization: constRef<number[]>): number[] {
+    let order: number[] = [];
+    for (let at: number = initialization.length-1; at >= 0; at = at-1) for (const module of this.result.modules) if (module.initializer == initialization[at]) order.push(module.finalizer);
+    return order;
   }
   order(module: number): void {
     if (this.orderState[module] == 2) return;
     if (this.orderState[module] == 1) { this.module = module; this.fail(this.graph.modules[module].cached.result.ast.root,"Ciclo de inicialización de módulos"); return; }
     this.orderState[module] = 1;
-    for (const request of this.graph.modules[module].requests) if (!request.typeOnly) {
+    for (const request of this.graph.modules[module].requests) if (!request.typeOnly && (this.graph.workers.length == 0 || this.importsValues(module,request.node))) {
       for (let m: number = 0; m < this.graph.modules.length; m = m+1) if (this.graph.modules[m].file == request.dependency) this.order(m);
     }
     this.orderState[module] = 2; this.result.initializationOrder.push(this.result.modules[module].initializer);
@@ -1717,11 +1747,14 @@ export class IrLowering {
       while (changed) { const before: number = this.result.dispatches.length+this.variantCount(); for (let at: number = 0; at < this.interfaceFrom.length; at = at+1) this.implementation(this.interfaceFrom[at],this.interfaceTo[at],id); changed = this.result.dispatches.length+this.variantCount() != before; }
     }
     if (trace) progressDetail("frontend: IR: ordenando módulos ("+(Date.now()-started)+" ms)");
-    for (let m: number = 0; m < this.graph.modules.length; m = m+1) this.order(m);
-    for (let at: number = this.result.initializationOrder.length-1; at >= 0; at = at-1) for (const module of this.result.modules) if (module.initializer == this.result.initializationOrder[at]) this.result.finalizationOrder.push(module.finalizer);
+    for (const file of this.graph.workers) { let worker: IrWorker = new IrWorker(file); worker.initializationOrder = this.threadOrder(file); worker.finalizationOrder = this.finalizers(worker.initializationOrder); this.result.workers.push(worker); }
+    if (this.graph.workers.length > 0) this.result.initializationOrder = this.threadOrder(this.graph.entry);
+    else for (let m: number = 0; m < this.graph.modules.length; m = m+1) this.order(m);
+    this.result.finalizationOrder = this.finalizers(this.result.initializationOrder);
     for (let f: number = 0; f < this.result.functions.length; f = f+1) if (this.result.functions[f].asynchronous) { for (let value: number = 0; value < this.result.functions[f].values.length; value = value+1) this.result.functions[f].frameValues.push(value); for (let place: number = 0; place < this.result.functions[f].places.length; place = place+1) if ((this.result.functions[f].places[place].base) < 0 && (this.result.functions[f].places[place].global) < 0) this.result.functions[f].framePlaces.push(place); }
     if (trace) progressDetail("frontend: IR: preservando contratos ("+(Date.now()-started)+" ms)");
     if (this.result.diagnostics.length == 0) this.result = preserveContracts(this.graph,this.checked,this.result);
+    if (this.result.diagnostics.length == 0 && this.graph.library != "" && this.usesWorkers()) this.result = linkWorkers(this.result,workerLibrary(this.graph.library));
     let blockCount:number=0;for(const functionIr of this.result.functions)blockCount=blockCount+functionIr.blocks.length;
     profileEnd("ir-lowering",loweringProfile,"functions="+numberToString(this.result.functions.length)+" types="+numberToString(this.result.types.length)+" blocks="+numberToString(blockCount));
     const borrowsProfile=profileBegin();

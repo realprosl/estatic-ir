@@ -127,6 +127,12 @@ export function verifyFunctionContracts(project: constRef<IrProject>, f: constRe
   return issues;
 }
 
+function verifyFinalization(project: constRef<IrProject>, initialization: constRef<number[]>, finalization: constRef<number[]>, issues: ref<IrIssue[]>): void {
+  let expected: number[] = []; const source: rc<IrSource> = new IrSource("","","",-1,0,0);
+  for (let at: number = initialization.length-1; at >= 0; at = at-1) for (const module of project.modules) if (module.initializer == initialization[at]) expected.push(module.finalizer);
+  if (finalization.length != expected.length) issues.push(new IrIssue("IR_INVALID","Orden de finalización incompleto",source));
+  else for (let at: number = 0; at < expected.length; at = at+1) if (finalization[at] != expected[at]) issues.push(new IrIssue("IR_INVALID","Orden de finalización incompatible",source));
+}
 export function verifyModuleContracts(project: constRef<IrProject>): IrIssue[] {
   let issues: IrIssue[] = []; const source: rc<IrSource> = new IrSource("","","",-1,0,0);
   let ids: string[] = []; let finalizers: number[] = [];
@@ -136,9 +142,7 @@ export function verifyModuleContracts(project: constRef<IrProject>): IrIssue[] {
     else { const f = project.functions[module.finalizer]; if (project.types[f.returns] != "void" || f.parameterTypes.length != 0 || f.asynchronous || f.source.moduleId != module.id) issues.push(new IrIssue("IR_INVALID","Contrato de finalizador inválido",f.source)); }
     finalizers.push(module.finalizer);
   }
-  let expected: number[] = [];
-  for (let at: number = project.initializationOrder.length-1; at >= 0; at = at-1) for (const module of project.modules) if (module.initializer == project.initializationOrder[at]) expected.push(module.finalizer);
-  if (project.finalizationOrder.length != expected.length) issues.push(new IrIssue("IR_INVALID","Orden de finalización incompleto",source));
-  else for (let at: number = 0; at < expected.length; at = at+1) if (project.finalizationOrder[at] != expected[at]) issues.push(new IrIssue("IR_INVALID","Orden de finalización incompatible",source));
+  verifyFinalization(project,project.initializationOrder,project.finalizationOrder,issues);
+  for (const worker of project.workers) verifyFinalization(project,worker.initializationOrder,worker.finalizationOrder,issues);
   return issues;
 }

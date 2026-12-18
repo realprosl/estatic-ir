@@ -108,6 +108,10 @@ class TreeShaker {
     let dispatches: IrDispatch[] = []; for (const d of this.project.dispatches) if (this.reached[d.callee] && this.methods.has(d.name+"|"+numberToString(d.signature))) { dispatches.push(new IrDispatch(d.interfaceType,d.concreteType,d.name,d.signature,functionIds[d.callee])); }
     let initialization: number[] = []; for (const id of this.project.initializationOrder) initialization.push(functionIds[id]);
     let finalization: number[] = []; for (const id of this.project.finalizationOrder) finalization.push(functionIds[id]);
+    for (let w: number = 0; w < this.project.workers.length; w = w+1) {
+      let first: number[] = []; for (const id of this.project.workers[w].initializationOrder) first.push(functionIds[id]); this.project.workers[w].initializationOrder = first;
+      let last: number[] = []; for (const id of this.project.workers[w].finalizationOrder) last.push(functionIds[id]); this.project.workers[w].finalizationOrder = last;
+    }
     for (let m: number = 0; m < this.project.modules.length; m = m+1) { if (this.project.modules[m].initializer >= 0) this.project.modules[m].initializer = functionIds[this.project.modules[m].initializer]; if (this.project.modules[m].finalizer >= 0) this.project.modules[m].finalizer = functionIds[this.project.modules[m].finalizer]; }
     if (this.project.entry >= 0) this.project.entry = functionIds[this.project.entry];
     report.functionsAfter = kept.length; report.globalsAfter = globals.length;
