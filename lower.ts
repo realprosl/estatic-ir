@@ -416,7 +416,7 @@ export class IrLowering {
     const global: number = irIndex(this.globalSymbols,symbol);
     if (global >= 0) {
       const p = this.result.globals[global]; this.symbols.push(symbol);
-      { const pendingPush: rc<IrPlace> = new IrPlace(p.symbolId,p.typeId,global,false,this.source(id)); this.result.functions[this.currentFunction].places.push(pendingPush); } return this.symbols.length-1;
+      { const pendingPush: rc<IrPlace> = new IrPlace(p.symbolId,p.typeId,global,false,this.source(id)); if (symbol >= 0) pendingPush.name = this.binding.symbols[symbol].name; this.result.functions[this.currentFunction].places.push(pendingPush); } return this.symbols.length-1;
     }
     this.fail(id,"Símbolo sin place local/global (captura o valor de función)"); return -1;
   }
