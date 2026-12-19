@@ -4,5 +4,6 @@
 export { formatIr } from "./format";
 export { lowerProject } from "./lower";
 export { explainCopies, CopyNote } from "./copies";
+export { autoRef, AutoRefReport } from "./auto-ref";
 export { shakeIr, TreeReport } from "./tree";
 export { IrIssue, IrProject, IrSource } from "./model";

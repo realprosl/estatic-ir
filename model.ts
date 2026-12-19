@@ -13,8 +13,10 @@ export class IrSource {
 export class IrPlace {
   name: string; kind: string; base: number; index: number; field: number; readOnly: boolean;
   symbolId: string; typeId: number; global: number; parameter: boolean; source: rc<IrSource>;
+  // --auto-ref: parámetro por valor que llega por referencia. No forma parte de ets-ir-2.
+  lent: boolean;
   constructor(symbolId: string, typeId: number, global: number, parameter: boolean, source: rc<IrSource>) {
-    this.name = ""; this.kind = "local"; this.base = -1; this.index = -1; this.field = -1; this.readOnly = false;
+    this.lent = false; this.name = ""; this.kind = "local"; this.base = -1; this.index = -1; this.field = -1; this.readOnly = false;
     this.symbolId = symbolId; this.typeId = typeId; this.global = global; this.parameter = parameter; this.source = source;
   }
 }
