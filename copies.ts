@@ -9,7 +9,7 @@ export class CopyNote {
   constructor(source: rc<IrSource>, parameterSource: rc<IrSource>, callee: string, parameter: string, shape: string, weight: number, looped: boolean) { this.source = source; this.parameterSource = parameterSource; this.callee = callee; this.parameter = parameter; this.shape = shape; this.weight = weight; this.looped = looped; }
 }
 // Coste aproximado de copiar un valor: 0 = barato (escalares, préstamos, punteros contados).
-function copyWeight(project: constRef<IrProject>, id: number, depth: number): number {
+export function copyWeight(project: constRef<IrProject>, id: number, depth: number): number {
   if (id < 0 || id >= project.typeDefinitions.length || depth > 6) return 0;
   const name: string = project.types[id]; const kind: string = project.typeDefinitions[id].kind;
   if (name == "string") return 2;
@@ -31,7 +31,7 @@ function loopedBlocks(f: rc<IrFunction>): boolean[] {
   }
   return result;
 }
-class ParameterReader {
+export class ParameterReader {
   project: IrProject; known: Map<string,boolean>;
   constructor(project: IrProject) { this.project = project; this.known = new Map<string,boolean>(); }
   parameterPlace(f: rc<IrFunction>, position: number): number { let at: number = 0; for (let p: number = 0; p < f.places.length; p = p+1) if (f.places[p].parameter) { if (at == position) return p; at = at+1; } return -1; }
@@ -68,7 +68,7 @@ export function explainCopies(project: constRef<IrProject>, runtime: string): Co
   for (const f of project.functions) {
     if (f.source.file.startsWith(runtime)) continue;
     let copies: Map<number,rc<IrInstruction>> = new Map<number,rc<IrInstruction>>(); let calls: boolean = false;
-    for (const b of f.blocks) for (const i of b.instructions) { if (i.op == "load" && i.result >= 0) copies.set(i.result,i); if (i.op == "call" && i.callee >= 0) calls = true; }
+    for (const b of f.blocks) for (const i of b.instructions) { if (i.op == "load" && i.result >= 0 && !i.effects.includes("lent")) copies.set(i.result,i); if (i.op == "call" && i.callee >= 0) calls = true; }
     if (!calls) continue; const looped: boolean[] = loopedBlocks(f);
     for (let b: number = 0; b < f.blocks.length; b = b+1) for (const i of f.blocks[b].instructions) {
       if (i.op != "call" || i.callee < 0 || fixed.has(i.callee)) continue;
