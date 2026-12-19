@@ -3,6 +3,7 @@
 
 export { formatIr } from "./format";
 export { lowerProject } from "./lower";
+export { lostWrites } from "./lost-writes";
 export { explainCopies, CopyNote } from "./copies";
 export { autoRef, AutoRefReport } from "./auto-ref";
 export { shakeIr, TreeReport } from "./tree";
