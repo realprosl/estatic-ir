@@ -229,7 +229,7 @@ export class IrLowering {
       const mode: string = this.result.typeDefinitions[baseType].kind;
       if (["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(mode)) base = this.projection(base,"deref",this.result.typeDefinitions[baseType].arguments[0],-1,-1,id);
       const rawType: string = this.resolved(this.checked.files[this.module].types[id]);
-      const typeId: number = this.typeId(this.optionalActive.includes(id) ? genericArguments(rawType)[0] : rawType,id);
+      const typeId: number = this.typeId(this.optionalActive.includes(id) ? this.accessedType(id) : rawType,id);
       // #233: t[i] en una tupla con resto: un componente fijo o un elemento de la cola.
       const holder = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[base].typeId];
       if (n.kind == NodeKind.IndexExpression && holder.kind == "tuple" && holder.tag == "rest") {
@@ -254,7 +254,9 @@ export class IrLowering {
     const n = this.node(id);
     if (n.kind == NodeKind.AssignmentExpression || n.kind == NodeKind.CompoundAssignmentExpression) return this.assignmentPlace(id);
     if (this.chainCall(id)) return this.chainedPlace(id);
-    if (n.kind == NodeKind.IdentifierExpression || n.kind == NodeKind.IndexExpression || n.kind == NodeKind.MemberExpression) {
+    // r["k"] de un Map y o?.x no son places: se guarda el valor en un temporal (estatic_ts#524).
+    const loose: boolean = this.mapIndex(id) || this.restIndex(id) || (n.kind == NodeKind.MemberExpression && n.get(AttributeKind.Optional) == "true" && !this.optionalActive.includes(id));
+    if (!loose && (n.kind == NodeKind.IdentifierExpression || n.kind == NodeKind.IndexExpression || n.kind == NodeKind.MemberExpression)) {
       const bound: number = this.reference(id);
       if (!(bound >= 0 && ["FunctionDeclaration","ClassDeclaration","UnionDeclaration","EnumDeclaration","builtin","builtin-type"].includes(this.binding.symbols[bound].kind))) return this.rootPlace(id);
     }
@@ -1189,12 +1191,18 @@ export class IrLowering {
     this.block = no; const fallback: number = this.convert(this.expression(right),typeId,id); this.emit("store",-1,[fallback],result,-1,"",id); this.terminate("jump",-1,[join],id);
     this.block = join; return this.emit(this.result.typeDefinitions[typeId].resource ? "move" : "load",typeId,[],result,-1,"",id);
   }
+  // El tipo de x en o?.x: el de la expresión sin su Optional, salvo que x ya sea T | undefined,
+  // que no se envuelve dos veces (estatic_ts#520). El checker lo deja en la firma del acceso.
+  accessedType(id: number): string {
+    const whole: string = this.resolved(this.checked.files[this.module].types[id]); const own: string = this.resolved(functionReturn(this.checked.files[this.module].signatures[id]));
+    return own == whole ? whole : genericArguments(whole)[0];
+  }
   optionalAccess(id: number, typeId: number): number {
     const n = this.node(id); const object: number = bindingChild(n,EdgeRole.Object);
     // #246: o?.x con o un Optional<ptr<T>> (recurso) de un place: se mira en su sitio, sin copiarlo ni moverlo.
     const inPlace: boolean = this.result.typeDefinitions[this.typeId(this.checked.files[this.module].types[object],object)].resource && this.purePlace(object);
     const input: number = inPlace ? this.rootPlace(object) : this.optionalInput(object,id); const condition: number = this.optionalPresent(input,id);
-    const returnsVoid: boolean = this.result.types[typeId] == "void"; const output: number = returnsVoid ? -1 : this.result.typeDefinitions[typeId].arguments[0];
+    const returnsVoid: boolean = this.result.types[typeId] == "void"; const output: number = returnsVoid ? -1 : this.typeId(this.accessedType(id),id);
     const result: number = returnsVoid ? -1 : this.local(-1,typeId,false,id); if (result >= 0) this.track(result);
     const yes: number = this.newBlock(id); const no: number = this.newBlock(id); const join: number = this.newBlock(id); this.terminate("branch",condition,[yes,no],id);
     this.block = yes; let p: number = -1;
