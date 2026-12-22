@@ -139,18 +139,18 @@ test('cambiar una cabecera de native.includeDirs recompila: el binario no usa el
  assert.equal(run(),'20');
 });
 // #215 tanda 4: bindings de la distribución en runtime/bindings/<nombre>/.
-test('binding de la distribución: estatic:zlib compila su .a una vez y solo enlaza -lz si se importa (#215)',()=>{
+test('binding de la distribución: estatic:zlib compila su .a una vez y solo enlaza zlib si se importa (#215)',()=>{
  const work=mkdtempSync(join(directory,'binding-'));const binding=join(root,'runtime/bindings/zlib');rmSync(join(binding,'.estatic-build'),{recursive:true,force:true});
  const build=(source:string)=>{const entry=join(work,'main.ets');writeFileSync(entry,source);const r=spawnSync(compiler,[entry,'-o',join(work,'main.cpp'),'--binary',join(work,'main'),'--build','--verbose','--no-progress'],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root,ESTC_OBJECT_CACHE:join(work,'objects')}});assert.equal(r.status,0,r.stdout+r.stderr);return r.stdout+r.stderr;};
- const program='import { crc32, adler32, deflate, inflate } from "estatic:zlib";\nconst text: string = "hola hola hola hola hola hola";\nconst packed: string = deflate(text, 9);\nprint(crc32("123456789"));\nprint(adler32("Wikipedia"));\nprint(packed.length < text.length);\nprint(inflate(packed, text.length) == text);\n';
- let log=build(program);assert.match(log,/ -lz\b/);assert.match(log,/libzlib\.a/);
- assert.equal(spawnSync(join(work,'main'),[],{encoding:'utf8'}).stdout,'3421780262\n300286872\ntrue\ntrue\n');
+ const program='import { crc32, adler32, deflate, inflate, inflateAll } from "estatic:zlib";\nconst text: string = "hola hola hola hola hola hola";\nconst packed: string = deflate(text, 9);\nprint(crc32("123456789"));\nprint(adler32("Wikipedia"));\nprint(packed.length < text.length);\nprint(inflate(packed, text.length) == text);\nconst big: string = text.repeat(5000);\nprint(inflateAll(deflate(big, 9)).value() == big);\nprint(inflateAll(deflate(big, 9), 1000).isOk() || inflateAll(packed.substring(0, 5)).isOk() || inflateAll("no").isOk());\n';
+ let log=build(program);assert.match(log,/libzlib\.a \S*libz\.a/);
+ assert.equal(spawnSync(join(work,'main'),[],{encoding:'utf8'}).stdout,'3421780262\n300286872\ntrue\ntrue\ntrue\nfalse\n');
  const archives=()=>readdirSync(join(binding,'.estatic-build'),{recursive:true}).map(String).filter(f=>f.endsWith('libzlib.a'));
  assert.equal(archives().length,1);const before=statSync(join(binding,'.estatic-build',archives()[0])).mtimeMs;
  build(program.replace('"123456789"','"abc"'));assert.equal(statSync(join(binding,'.estatic-build',archives()[0])).mtimeMs,before,'el .a se reutiliza');
- log=build('print(1);\n');assert.doesNotMatch(log,/ -lz\b|libzlib/);
+ log=build('print(1);\n');assert.doesNotMatch(log,/ -lz\b|libzlib|libz\.a/);
  // install.sh las precompila con --prepare-bindings.
- const prepared=spawnSync(compiler,['--prepare-bindings'],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.equal(prepared.status,0,prepared.stderr);assert.match(prepared.stdout,/^binding zlib: .*libzlib\.a$/m);
+ const prepared=spawnSync(compiler,['--prepare-bindings'],{encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.equal(prepared.status,0,prepared.stderr);assert.match(prepared.stdout,/^binding zlib: .*libzlib\.a .*libz\.a$/m);
 });
 // #361: -O0 por defecto (compila antes); --release añade compiler.releaseFlags (o -O2).
 test('etsc --release optimiza y sin él compila con -O0 (#361)',()=>{
