@@ -8,7 +8,7 @@ import { IrProject } from "./model";
 //
 // Solo se aplica a variables locales enteras (no proyecciones, globales,
 // capturas ni readonly) que nunca se prestan en la función, y de tipos que no
-// son escalares, referencias, funciones ni recursos. La verificación de la IR
+// son escalares (salvo string), referencias, funciones ni recursos. La verificación de la IR
 // rechaza cualquier lectura posterior de un place movido, así que un error aquí
 // no produce código incorrecto: se detecta como IR_INVALID.
 const fixedKinds: string[] = ["scalar","literal","ref","constRef","ptr","constPtr","readonly","rc","constRc","function","enum","parameter","invalid","pending","Promise","iterator"];
@@ -27,7 +27,7 @@ function moveInFunction(project: ref<IrProject>, f: number): void {
     while (project.functions[f].places[at].base >= 0 && project.functions[f].places[at].base < at && steps < places) { at = project.functions[f].places[at].base; steps = steps+1; }
     root.push(project.functions[f].places[at].base >= 0 ? -1 : at);
     const typeId: number = project.functions[f].places[p].typeId;
-    const movable: boolean = typeId >= 0 && typeId < project.typeDefinitions.length && !project.typeDefinitions[typeId].resource && !fixedKinds.includes(project.typeDefinitions[typeId].kind);
+    const movable: boolean = typeId >= 0 && typeId < project.typeDefinitions.length && !project.typeDefinitions[typeId].resource && (project.types[typeId] == "string" || !fixedKinds.includes(project.typeDefinitions[typeId].kind));
     candidate.push(project.functions[f].places[p].kind == "local" && project.functions[f].places[p].base < 0 && project.functions[f].places[p].global < 0 && !project.functions[f].places[p].readOnly && movable);
   }
   for (let b: number = 0; b < blocks; b = b+1) for (let at: number = 0; at < project.functions[f].blocks[b].instructions.length; at = at+1) {

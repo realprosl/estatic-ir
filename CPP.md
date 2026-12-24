@@ -80,6 +80,11 @@ posterior sólo destruye subobjetos vivos. Los índices y préstamos son vistas
 sin ownership. `boolean[]` usa un bool direccionable en lugar del proxy de
 `std::vector<bool>`, para preservar `ref<boolean>`.
 
+Las variables y temporales de una función usan `Local<T>`, y los campos de clases e
+interfaces, `Field<T>`: guardan un tipo trivial (escalares, punteros y structs de
+ellos) tal cual, sin esa marca, porque el verificador y el checker garantizan que se
+escribe antes de leerse. El resto se comporta como `Slot<T>`.
+
 ## Recorrido soportado
 
 CFG por bloques y saltos; escalares y enteros exactos de 64 bits; promociones,
