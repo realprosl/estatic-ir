@@ -7,7 +7,7 @@ import { IrProject } from "./model";
 // entero cada vez.
 //
 // Solo se aplica a variables locales enteras (no proyecciones, globales,
-// capturas ni readonly) que nunca se prestan en la función, y de tipos que no
+// capturas ni readonly) que nunca se prestan en la función, salvo a su constructor, y de tipos que no
 // son escalares (salvo string), referencias, funciones ni recursos. La verificación de la IR
 // rechaza cualquier lectura posterior de un place movido, así que un error aquí
 // no produce código incorrecto: se detecta como IR_INVALID.
@@ -33,7 +33,9 @@ function moveInFunction(project: ref<IrProject>, f: number): void {
   for (let b: number = 0; b < blocks; b = b+1) for (let at: number = 0; at < project.functions[f].blocks[b].instructions.length; at = at+1) {
     const place: number = project.functions[f].blocks[b].instructions[at].place; if (place < 0 || place >= places || root[place] < 0) continue;
     const op: string = project.functions[f].blocks[b].instructions[at].op;
-    if (op != "load" && op != "store") candidate[root[place]] = false; // préstamos, iteradores, movimientos...
+    if (op == "load" || op == "store") continue;
+    if (op == "address" && place == root[place] && candidate[place] && constructed(project,f,project.functions[f].blocks[b].instructions[at].result) && !keepsAddress(project,project.functions[f].places[place].typeId,[])) continue;
+    candidate[root[place]] = false; // préstamos, iteradores, movimientos...
   }
   // Solo las variables candidatas tienen columna; slot[p] es la de la raíz de p (o -1).
   let columns: number[] = []; let count: number = 0;
@@ -67,6 +69,32 @@ function moveInFunction(project: ref<IrProject>, f: number): void {
       step(project,f,b,at,root,slot,current);
     }
   }
+}
+
+// `new C(...)` presta el objeto a su constructor y a nadie más: el préstamo acaba con la llamada.
+function constructed(project: constRef<IrProject>, f: number, value: number): boolean {
+  let calls: number = 0;
+  for (const place of project.functions[f].places) if (place.index == value) return false;
+  for (const block of project.functions[f].blocks) {
+    if (block.value == value) return false;
+    for (const i of block.instructions) for (let k: number = 0; k < i.operands.length; k = k+1) if (i.operands[k] == value) {
+      if (i.op != "call" || k != 0 || project.functions[i.callee].name != "constructor" || project.types[project.functions[i.callee].returns] != "void") return false;
+      calls = calls+1;
+    }
+  }
+  return calls == 1;
+}
+// ¿Puede el constructor dejar guardada en el objeto su propia dirección? Una closure en un
+// campo captura `this`: ese objeto no se mueve.
+function keepsAddress(project: constRef<IrProject>, typeId: number, seen: number[]): boolean {
+  if (typeId < 0) return true; if (seen.includes(typeId)) return false;
+  const kind: string = project.typeDefinitions[typeId].kind;
+  if (!["scalar","literal","enum","array","fixedArray","tuple","record","Optional","Result","Map","Set","union","variant","sum","rc","constRc","weak"].includes(kind)) return true;
+  let visited: number[] = [...seen,typeId];
+  for (const part of project.typeDefinitions[typeId].arguments) if (keepsAddress(project,part,visited)) return true;
+  for (const part of project.typeDefinitions[typeId].fields) if (keepsAddress(project,part,visited)) return true;
+  for (const part of project.typeDefinitions[typeId].variants) if (keepsAddress(project,part,visited)) return true;
+  return false;
 }
 
 function liveOut(project: constRef<IrProject>, f: number, b: number, live: constRef<boolean[]>, count: number): boolean[] {
