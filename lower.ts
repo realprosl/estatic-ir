@@ -927,6 +927,8 @@ export class IrLowering {
     const n = this.node(id); const callingModule: number = this.module; const selected: number = target >= 0 ? target : this.checked.files[callingModule].selected[id]; const owner: number = target >= 0 ? targetModule : this.checked.files[callingModule].selectedModules[id];
     const symbol: number = this.reference(id);
     if (symbol >= 0 && (this.binding.symbols[symbol].module) < 0 && this.binding.symbols[symbol].name == "match") return this.matchExpression(id,typeId);
+    // A("z") en vez de E.A("z") (estatic_ts#495).
+    if (symbol >= 0 && target < 0 && this.binding.symbols[symbol].kind == "UnionVariant") return this.unionConstructor(id,typeId);
     if (symbol >= 0 && (this.binding.symbols[symbol].module) < 0 && ["move","ref","constRef"].includes(this.binding.symbols[symbol].name)) return this.memoryBuiltin(id,this.binding.symbols[symbol].name,typeId);
     let intrinsic: string = ""; let callable: number = -1; let callee: number = -1;
     const signature: string = this.resolved(this.checked.files[callingModule].signatures[id]);
