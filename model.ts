@@ -96,6 +96,11 @@ export class IrCleanupScope {
   places: number[];
   constructor() { this.places = []; }
 }
+// r.kind con r una unión de objetos: dónde está r y qué alternativas puede tener ahí.
+export class IrDiscriminant {
+  place: number; choices: number[]; name: string;
+  constructor() { this.place = -1; this.choices = []; this.name = ""; }
+}
 export class IrLease {
   place: number; value: number; mode: string;
   constructor(place: number, value: number, mode: string) { this.place = place; this.value = value; this.mode = mode; }
