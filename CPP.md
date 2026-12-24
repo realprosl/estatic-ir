@@ -85,7 +85,8 @@ sin ownership. `boolean[]` usa un bool direccionable en lugar del proxy de
 CFG por bloques y saltos; escalares y enteros exactos de 64 bits; promociones,
 conversión y wrapping entero sin overflow con signo de C++; agregados, clases,
 campos, constructores, métodos resueltos, genéricos especializados, defaults,
-closures, capturas por valor/referencia y llamadas indirectas; Optional/Result,
+closures, capturas por valor/referencia y llamadas indirectas (directas si se
+conoce la closure, véase `direct-calls.ts`); Optional/Result,
 variantes y sum types; bucles, switch, match y cortocircuito; moves parciales,
 préstamos y limpieza; async, await y for-await; inicialización y finalización
 de módulos. Los contratos runtime soportados usan sus implementaciones originales.

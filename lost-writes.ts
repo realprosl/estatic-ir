@@ -64,6 +64,12 @@ class LostWrites {
     }
     return false;
   }
+  // ¿Es una captura que la función recibe como parámetro (direct-calls.ts)? No tiene nombre.
+  captured(call: rc<IrInstruction>, value: number): boolean {
+    const f: rc<IrFunction> = this.project.functions[call.callee]; let position: number = 0;
+    for (const p of f.places) if (p.parameter) { if (position < call.operands.length && call.operands[position] == value && p.name == "" && p.symbolId == "") return true; position = position+1; }
+    return false;
+  }
   // "read", "change", "replace" o "escape" (no se puede seguir).
   classify(f: rc<IrFunction>, i: rc<IrInstruction>, whole: boolean): string {
     if (i.op == "store") return whole ? "replace" : "change";
@@ -73,6 +79,7 @@ class LostWrites {
     const mutable: boolean = this.shape(i.typeId).kind == "ref"; if (this.returned(f,i.result)) return "escape"; let kind: string = mutable ? "change" : "read";
     for (const user of this.users(f,i.result)) {
       if (user.op == "endBorrow") continue; if (!passing.includes(user.op)) return "escape";
+      if (user.op == "call" && this.captured(user,i.result)) return "escape";
       if (this.used(f,user.result)) { if (["ref","constRef"].includes(this.shape(user.typeId).kind)) return "escape"; kind = "read"; }
     }
     return kind == "change" && !this.passedTo(f,i.result) ? "read" : kind;
@@ -114,7 +121,7 @@ class LostWrites {
       }
       if (changes == 0 || escapes) continue; let origin: string = this.origin(f,place); if (origin == "") continue;
       let lost: boolean = true; for (const a of accesses) if (a.kind == "change" && this.seen(f,accesses,a)) lost = false; if (!lost) continue;
-      if (origin == "parametro" && this.callbacks.has(index)) origin = "callback";
+      if (origin == "parametro" && (this.callbacks.has(index) || f.name == "")) origin = "callback";
       for (const a of accesses) if (a.kind == "change") { issues.push(new IrIssue("W4001","'"+p.name+"' es una copia: este cambio se pierde\n\tnombre="+p.name+"\n\t_variante="+origin,a.source.source)); break; }
     }
   }
