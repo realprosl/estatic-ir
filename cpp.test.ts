@@ -272,7 +272,8 @@ test("IR C++ native aggregate fast paths survive seed synchronization",()=>{
    // #289: el IR ya lee la longitud de un préstamo del place (sin load previo).
    if(i.op==='borrow'&&i.text==='constRef'&&next?.op==='property'&&['length','size'].includes(next.text)&&next.operands[0]===i.result)fused++;
    if(i.op==='store'&&i.operands.length===1&&uses[i.operands[0]]===1&&at>0&&b.instructions[at-1].result===i.operands[0]){
-    assert.ok(cpp.includes(`.set(v${i.operands[0]}.take());`),'adjacent single-use stores must move the temporary');stores++;
+    // O se guarda directamente la expresión, y entonces el temporal ni se declara.
+    assert.ok(cpp.includes(`.set(v${i.operands[0]}.take());`)||!cpp.includes(` v${i.operands[0]};`),'adjacent single-use stores must move the temporary');stores++;
    }
    if(i.op==='call')for(const value of i.operands)if(uses[value]===1&&b.instructions.slice(0,at).some(def=>def.result===value)&&project.typeDefinitions[f.values[value]].kind==='array'){
     assert.ok(cpp.includes(`v${value}.take()`),'single-use aggregate call arguments must move the temporary');calls++;
@@ -608,6 +609,21 @@ test("etsc usa la configuración del proyecto y pasa alias y raíces al cargador
  const checked=command([source,"--root",modules,"--cache",join(dir,"cache"),"--check"]);assert.equal(checked.status,0,checked.stderr);
 });
 
+test("IR C++ temporales sin copia: strings movidas, valores directos y campos sin marca",()=>{
+ // Cada valor se vuelve a leer después de moverse otro parecido: una copia de menos cambiaría la salida.
+ const source='class P{x:number;y:number;constructor(x:number,y:number){this.x=x;this.y=y;}}class N{t:string;p:P;constructor(t:string,p:P){this.t=t;this.p=p;}}function pick(n:number):string{const largo="un texto que no cabe en el propio string";return match(n,[when(0,(v:number):string=>"cero "+largo),otherwise((v:number):string=>largo)]);}function swap(a:string,b:string):string{const t=a;a=b;b=t;return a+"|"+b+"|"+t;}function grow(xs:string[]):string[]{let s="s";for(let i=0;i<3;i+=1){const c=s;xs.push(c);s=s+c;xs.push(s);}return xs;}function last(n:N):N{const q=n.p;n.p=new P(q.y,q.x);return n;}let xs=["a","b"];xs[0]=xs[1];xs[1]=pick(xs.length-2);const n=new N(pick(1),new P(1,2));const m=last(n);print(pick(0));print(swap("uno","dos"));print(grow([]).join(","));print(xs.join("/"));print(n.p.x,m.p.x,m.p.y,n.t==m.t,n.t.length);let e=xs[0];e=e+xs[0]+e;print(e);';
+ const expected="cero un texto que no cabe en el propio string\ndos|uno|uno\ns,ss,ss,ssss,ssss,ssssssss\nb/cero un texto que no cabe en el propio string\n121true40\nbbb\n";
+ assert.equal(execute(source),expected);assert.equal(execute(source,{},["-fsanitize=address,undefined","-fno-sanitize-recover=all","-D_GLIBCXX_DEBUG"]),expected);
+});
+// LeakSanitizer necesita ptrace; ESTATIC_TEST_DISABLE_LSAN=1 lo quita donde no se permite.
+test("IR C++ rc<T> con weak<T> hacia el padre no deja fugas",()=>{
+ const source='class Tree{name:string;parent:weak<Tree>|undefined;children:rc<Tree>[];constructor(n:string){this.name=n;this.parent=undefined;this.children=[];}}function add(parent:rc<Tree>,name:string):rc<Tree>{const child:rc<Tree> =new Tree(name);child.parent=parent;parent.children.push(child);return child;}function run():number{const root:rc<Tree> =new Tree("raiz");const a=add(root,"a");add(a,"b");add(root,"c");const up=a.parent;if(up!==undefined){const p=up.deref();if(p!==undefined)return p.children.length;}return 0;}let n=0;for(let i=0;i<100;i+=1)n+=run();print(n);';
+ const project=ir(source),result=generateCppFromIr(project),dir=mkdtempSync(join(directory,"leak-")),cpp=join(dir,"app.cpp"),binary=join(dir,"app");writeFileSync(cpp,result.cpp);
+ buildIrCpp(result,cpp,binary,undefined,["-fsanitize=address,undefined"]);
+ const leaks=process.env.ESTATIC_TEST_DISABLE_LSAN==="1"||process.platform==="darwin"?"0":"1";
+ const p=spawnSync(binary,[],{encoding:"utf8",timeout:30000,env:{...process.env,ASAN_OPTIONS:"detect_leaks="+leaks}});assert.equal(p.status,0,p.stderr);assert.equal(p.stdout,"200\n");
+});
+test("IR C++ una cadena de 100 000 ptr<T> se destruye sin agotar la pila, local o global",()=>assert.equal(execute('class Node{value:number;next:ptr<Node>|undefined;constructor(v:number){this.value=v;this.next=undefined;}}function build(n:number):ptr<Node>{let head:ptr<Node> =new Node(0);for(let i=1;i<n;i+=1){let node:ptr<Node> =new Node(i);node.next=move(head);head=move(node);}return move(head);}function local(n:number):number{const list=build(n);return list.value;}print(local(100000));let kept:ptr<Node> =build(100000);print(kept.value);'),"99999\n99999\n"));
 test("IR C++ recursive interface copies pass ASan/UBSan",()=>assert.equal(execute('interface I{render():string;}class Leaf{render():string{return "L";}}class Group{children:I[];render():string{let s="";for(const c of this.children)s+=c.render();return s;}}const x:I=new Group([new Leaf(),new Group([new Leaf()])]);const y:I=x;print(x.render());print(y.render());',{},["-fsanitize=address,undefined","-fno-omit-frame-pointer"]),"LL\nLL\n"));
 // #273: con texto constante, un JSON que no encaja con el tipo (o mal formado) es un error de compilación.
 for (const [name, source, pattern] of [
