@@ -1,5 +1,5 @@
 import {profileBegin,profileEnd} from "../analysis/index";
-import { IrDispatch, IrCleanupScope, IrRuntimeContract, IrType, IrSource, IrPlace, IrInstruction, IrBlock, IrFunction, IrModule, IrIssue, IrProject, IrAnnotation, IrWorker } from "./model";
+import { IrDispatch, IrCleanupScope, IrDiscriminant, IrRuntimeContract, IrType, IrSource, IrPlace, IrInstruction, IrBlock, IrFunction, IrModule, IrIssue, IrProject, IrAnnotation, IrWorker } from "./model";
 import { irOperations, irOperationIndex } from "./operations";
 import { ModuleGraph, claimGraph, workerLibrary } from "../modules/index";
 import { linkWorkers } from "./workers";
@@ -51,6 +51,8 @@ export class IrLowering {
   // #273: texto y posición del JSON.parse constante que se construye al compilar.
   jsonText: string; jsonAt: number; jsonEscapes: boolean;
   cleanupScopes: IrCleanupScope[]; breakDepths: number[]; continueDepths: number[];
+  // Copias hechas para leer de una unión: escribir en ellas se perdería.
+  readOnlyPlaces: number[]; readOnlyFields: IrDiscriminant[];
   receiverOverride: number; preparedArguments: number[]; preparedCall: number;
   // Destino de la última referencia de valor de cada nodo (offset del módulo +
   // nodo), para no recorrer todas las referencias en cada consulta.
@@ -67,7 +69,7 @@ export class IrLowering {
     this.valueOffsets = []; this.lastValueTargets = []; this.readonlyReceivers = new Map<string,boolean>();
     this.module = 0; this.currentFunction = -1; this.block = 0; this.symbols = []; this.breakTargets = []; this.continueTargets = [];
     this.overrideNodes = []; this.overridePlaces = []; this.neverFunctions = []; this.optionalActive = []; this.mutatedPlace = -1;
-    this.cleanupScopes = []; this.breakDepths = []; this.continueDepths = [];
+    this.cleanupScopes = []; this.breakDepths = []; this.continueDepths = []; this.readOnlyPlaces = []; this.readOnlyFields = [];
     this.receiverOverride = -1; this.preparedArguments = []; this.preparedCall = -1;
     this.argumentSymbols = []; this.argumentValues = [];
     this.functionModules = []; this.functionNodes = []; this.globalSymbols = []; this.orderState = [];
@@ -204,7 +206,8 @@ export class IrLowering {
     const expected: number = this.typeId(formal,id); const actual: number = this.typeId(this.checked.files[this.module].types[id],id);
     if (["ref","constRef"].includes(this.result.typeDefinitions[expected].kind) && actual != expected) {
       const n = this.node(id); const value: number = n.kind == NodeKind.NamedArgumentExpression ? bindingChild(n,EdgeRole.Value) : id;
-      const p: number = this.unwrappedPlace(value,this.result.typeDefinitions[expected].arguments[0]);
+      const inner: number = this.result.typeDefinitions[expected].arguments[0];
+      const p: number = this.exactView(this.unwrappedPlace(value,inner),inner,id);
       return this.emit("borrow",expected,[],p,-1,this.result.typeDefinitions[expected].kind,id);
     }
     return this.expression(id);
@@ -216,7 +219,7 @@ export class IrLowering {
     if (n.kind == NodeKind.IdentifierExpression) {
       let p: number = this.place(this.reference(id),id); if (p < 0) return p;
       const actual: number = this.result.functions[this.currentFunction].places[p].typeId; const expected: number = this.typeId(this.checked.files[this.module].types[id],id);
-      if (actual != expected && ["union","sum"].includes(this.result.typeDefinitions[actual].kind)) p = this.projection(p,"checkedView",expected,-1,-1,id);
+      if (actual != expected && this.result.typeDefinitions[actual].kind == "union") p = this.projection(p,"checkedView",expected,-1,-1,id);
       else if (this.narrowedOptional(actual,expected)) p = this.projection(p,"checkedView",expected,-1,-1,id);
       else p = this.optionalUnionView(p,expected,id);
       return p;
@@ -225,10 +228,11 @@ export class IrLowering {
       const bound: number = this.checked.files[this.module].members[id];
       if (bound >= 0 && this.globalSymbols.includes(bound)) return this.place(bound,id);
       const object: number = bindingChild(n,EdgeRole.Object); let base: number = this.materialize(object);
-      if (base >= 0) { const actual: number = this.result.functions[this.currentFunction].places[base].typeId; const expected: number = this.overrideNodes.includes(object) ? actual : this.typeId(this.checked.files[this.module].types[object],object); if (actual != expected && ["union","sum"].includes(this.result.typeDefinitions[actual].kind)) base = this.projection(base,"checkedView",expected,-1,-1,id); }
+      if (base >= 0) { const actual: number = this.result.functions[this.currentFunction].places[base].typeId; const expected: number = this.overrideNodes.includes(object) ? actual : this.typeId(this.checked.files[this.module].types[object],object); if (actual != expected && this.result.typeDefinitions[actual].kind == "union") base = this.projection(base,"checkedView",expected,-1,-1,id); else if (actual != expected) base = this.optionalUnionView(base,expected,id); }
       const baseType: number = this.result.functions[this.currentFunction].places[base].typeId;
       const mode: string = this.result.typeDefinitions[baseType].kind;
       if (["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(mode)) base = this.projection(base,"deref",this.result.typeDefinitions[baseType].arguments[0],-1,-1,id);
+      if (!this.overrideNodes.includes(object)) base = this.sumView(base,this.typeId(memoryValue(this.resolved(this.checked.files[this.module].types[object])),object),id);
       const rawType: string = this.resolved(this.checked.files[this.module].types[id]);
       const typeId: number = this.typeId(this.optionalActive.includes(id) ? this.accessedType(id) : rawType,id);
       // #233: t[i] en una tupla con resto: un componente fijo o un elemento de la cola.
@@ -243,13 +247,139 @@ export class IrLowering {
       if (n.kind == NodeKind.IndexExpression) return this.projection(base,"index",typeId,this.expression(bindingChild(n,EdgeRole.Index)),-1,id);
       const name: string = n.get(AttributeKind.Member); const parentType: number = this.result.functions[this.currentFunction].places[base].typeId;
       let field: number = -1; for (let at: number = 0; at < this.result.typeDefinitions[parentType].names.length; at = at+1) if (this.result.typeDefinitions[parentType].names[at] == name) field = at;
+      if (field < 0 && this.result.typeDefinitions[parentType].kind == "sum") {
+        // Campo común a todas las alternativas: si es del mismo tipo en todas se proyecta como el de
+        // un objeto; si no, se lee según la alternativa que haya (estatic_ts#497).
+        field = this.sumField(parentType,name);
+        if (field < 0) {
+          const value: number = this.commonField(base,this.sumChoices(object,parentType),name,typeId,id); if (value < 0) return -1;
+          const p: number = this.local(-1,typeId,false,id); this.emit("store",-1,[value],p,-1,"",id); this.track(p);
+          let source: IrDiscriminant = new IrDiscriminant(); source.place = base; source.choices = this.sumChoices(object,parentType); source.name = name; this.readOnlyPlaces.push(p); this.readOnlyFields.push(source); return p;
+        }
+      }
       if (field < 0) { this.fail(id,"Campo sin identidad de IR: "+name); return -1; }
       // #213: un campo T | undefined ya comprobado (x.cause !== undefined) se lee como T.
       const fieldType: number = field < this.result.typeDefinitions[parentType].fields.length ? this.result.typeDefinitions[parentType].fields[field] : -1;
       if (this.narrowedOptional(fieldType,typeId)) return this.projection(this.projection(base,"field",fieldType,-1,field,id),"checkedView",typeId,-1,-1,id);
+      if (fieldType >= 0 && fieldType != typeId && (this.result.typeDefinitions[fieldType].kind == "sum" || this.result.typeDefinitions[fieldType].kind == "Optional")) return this.optionalUnionView(this.projection(base,"field",fieldType,-1,field,id),typeId,id);
       return this.projection(base,"field",typeId,-1,field,id);
     }
     this.fail(id,"La operación requiere un place"); return -1;
+  }
+  // Un place con exactamente ese tipo: si solo se sabe que es una de varias alternativas, una copia.
+  exactView(p: number, expected: number, id: number): number {
+    if (p < 0) return p; const actual: number = this.result.functions[this.currentFunction].places[p].typeId;
+    if (actual == expected || this.result.typeDefinitions[actual].kind != "sum" || this.result.typeDefinitions[expected].kind != "sum") return p;
+    const value: number = this.convert(this.emit(this.result.typeDefinitions[actual].resource ? "move" : "load",actual,[],p,-1,"",id),expected,id);
+    const copy: number = this.local(-1,expected,false,id); this.emit("store",-1,[value],copy,-1,"",id); this.track(copy); this.readOnlyPlaces.push(copy); this.readOnlyFields.push(new IrDiscriminant()); return copy;
+  }
+  // Tras deshacer una referencia: la alternativa concreta que ya se conoce.
+  sumView(p: number, expected: number, id: number): number {
+    if (p < 0) return p; const shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId];
+    return shape.kind == "sum" && shape.arguments.includes(expected) ? this.projection(p,"checkedView",expected,-1,-1,id) : p;
+  }
+  // Alternativas posibles de una expresión en ese punto: las de su tipo ya estrechado.
+  sumChoices(object: number, parentType: number): number[] {
+    const all: number[] = this.result.typeDefinitions[parentType].arguments; if (this.overrideNodes.includes(object)) return all;
+    let text: string = memoryValue(this.resolved(this.checked.files[this.module].types[object])); if (genericBase(text) == "Optional") text = genericArguments(text)[0];
+    const known: number = this.typeId(text,object); if (known == parentType || this.result.typeDefinitions[known].kind != "sum") return all;
+    let choices: number[] = []; for (const choice of all) if (this.result.typeDefinitions[known].arguments.includes(choice)) choices.push(choice);
+    return choices.length == 0 ? all : choices;
+  }
+  // El objeto de una alternativa: ella misma o lo que hay detrás de su rc, ref…
+  sumObject(choice: number): number { const shape = this.result.typeDefinitions[choice]; return ["ref","constRef","ptr","constPtr","readonly","rc","constRc"].includes(shape.kind) ? shape.arguments[0] : choice; }
+  fieldIndex(typeId: number, name: string): number { const names: string[] = this.result.typeDefinitions[typeId].names; for (let at: number = 0; at < names.length; at = at+1) if (names[at] == name) return at; return -1; }
+  // Campo con el mismo tipo en todas las alternativas: pasa a ser un campo de la suma.
+  sumField(typeId: number, name: string): number {
+    let fieldType: number = -1; const choices: number[] = this.result.typeDefinitions[typeId].arguments;
+    for (const choice of choices) {
+      const at: number = this.fieldIndex(choice,name); if (at < 0 || at >= this.result.typeDefinitions[choice].fields.length || ["Optional","Result","union","sum"].includes(this.result.typeDefinitions[choice].kind)) return -1;
+      const own: number = this.result.typeDefinitions[choice].fields[at]; if (fieldType >= 0 && own != fieldType) return -1; fieldType = own;
+    }
+    this.result.typeDefinitions[typeId].names.push(name); this.result.typeDefinitions[typeId].fields.push(fieldType); return this.result.typeDefinitions[typeId].names.length - 1;
+  }
+  typeTest(place: number, choice: number, id: number): number {
+    const placeType: number = this.result.functions[this.currentFunction].places[place].typeId;
+    const view: number = this.emit("borrow",this.typeId("constRef<"+this.result.types[placeType]+">",id),[],place,-1,"constRef",id);
+    const test: number = this.emit("typeTest",this.typeId("boolean",id),[view],-1,-1,"",id); const at: number = this.result.functions[this.currentFunction].blocks[this.block].instructions.length-1;
+    this.result.functions[this.currentFunction].blocks[this.block].instructions[at].signature = choice; return test;
+  }
+  // ¿Vale `key` ("string:ok") el campo `name` de lo que hay en `place`? Mirando solo qué alternativa
+  // es, sin leer ni comparar textos; -1 si el tipo de cada alternativa no basta para saberlo.
+  discriminate(place: number, choices: number[], name: string, key: string, id: number): number {
+    let matches: number[] = []; let rest: number[] = [];
+    for (const choice of choices) {
+      const holder: number = this.sumObject(choice); const at: number = this.fieldIndex(holder,name); if (at < 0 || at >= this.result.typeDefinitions[holder].fields.length) return -1;
+      const own: string = this.result.types[this.result.typeDefinitions[holder].fields[at]]; let included: boolean = false; const parts: string[] = splitTypes(own,"|");
+      for (const part of parts) { if (!literalType(part)) return -1; if (this.literalKey(part) == key) included = true; }
+      if (included && parts.length > 1) return -1;
+      if (included) matches.push(choice); else rest.push(choice);
+    }
+    const truth: number = this.typeId("boolean",id);
+    if (matches.length == 0) return this.emit("constant",truth,[],-1,-1,"false",id);
+    if (rest.length == 0) return this.emit("constant",truth,[],-1,-1,"true",id);
+    if (matches.length == 1) return this.typeTest(place,matches[0],id);
+    if (rest.length == 1) return this.emit("unary",truth,[this.typeTest(place,rest[0],id)],-1,-1,"!",id);
+    return -1;
+  }
+  literalKey(text: string): string {
+    if (literalKind(text) != "number") return literalKind(text) + ":" + literalValue(text);
+    const raw: string = literalValue(text); const negative: boolean = raw.startsWith("-"); const value = nativeNumericLiteral(negative ? raw.slice(1,raw.length) : raw);
+    return "number:" + (negative && value.value != 0 ? "-" : "") + numberToString(value.value);
+  }
+  // r.kind con r una unión de objetos: su objeto y sus alternativas; place -1 en otro caso.
+  discriminant(id: number): IrDiscriminant {
+    let found: IrDiscriminant = new IrDiscriminant(); if (id < 0 || this.kindOf(id) != NodeKind.MemberExpression || this.attributeOf(id,AttributeKind.Optional) == "true" || this.chainCall(id)) return found;
+    const member: number = this.checked.files[this.module].members[id]; if (member >= 0 && this.globalSymbols.includes(member)) return found;
+    const object: number = this.childOf(id,EdgeRole.Object); if (object < 0 || this.checked.files[this.module].types[object] == "") return found;
+    const declared: string = memoryValue(this.resolved(this.checked.files[this.module].types[object])); if (splitTypes(declared,"|").length < 2 || this.result.typeDefinitions[this.typeId(declared,object)].kind != "sum") return found;
+    let place: number = this.materialize(object); if (place < 0) return found;
+    let shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId];
+    if (["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(shape.kind)) { place = this.projection(place,"deref",shape.arguments[0],-1,-1,id); shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId]; }
+    if (shape.kind != "sum") return found;
+    found.place = place; found.choices = this.sumChoices(object,this.result.functions[this.currentFunction].places[place].typeId); found.name = this.attributeOf(id,AttributeKind.Member); return found;
+  }
+  // Clave de un literal escrito en el código; "" si no lo es.
+  constantKey(id: number): string {
+    if (id < 0) return ""; const n = this.node(id); if (n.kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "-") { const inner: string = this.constantKey(bindingChild(n,EdgeRole.Operand)); return inner.startsWith("number:") && inner != "number:0" ? "number:-" + inner.slice(7,inner.length) : ""; }
+    if (n.kind != NodeKind.LiteralExpression) return ""; const kind: string = n.get(AttributeKind.LiteralType);
+    if (kind == "number") return "number:" + numberToString(nativeNumericLiteral(n.get(AttributeKind.Raw) == "" ? n.get(AttributeKind.Value) : n.get(AttributeKind.Raw)).value);
+    return kind == "string" || kind == "boolean" ? kind + ":" + n.get(AttributeKind.Value) : "";
+  }
+  // Escribir en un campo que se leyó con commonField: en la alternativa que haya.
+  storeCommon(p: number, value: number, id: number): void {
+    const known: number = this.readOnlyPlaces.indexOf(p); if (known < 0) return; const source: IrDiscriminant = this.readOnlyFields[known];
+    const valueType: number = this.valueType(value); const join: number = this.newBlock(id);
+    for (let at: number = 0; at < source.choices.length; at = at+1) {
+      const holder: number = this.sumObject(source.choices[at]); const field: number = this.fieldIndex(holder,source.name);
+      if (this.result.typeDefinitions[holder].fields[field] != valueType) { this.fail(id,"No se puede modificar '"+source.name+"': no es del mismo tipo en todas las alternativas; estrecha antes la unión"); return; }
+      let next: number = -1; if (at < source.choices.length - 1) { const yes: number = this.newBlock(id); next = this.newBlock(id); this.terminate("branch",this.typeTest(source.place,source.choices[at],id),[yes,next],id); this.block = yes; }
+      let place: number = this.projection(source.place,"checkedView",source.choices[at],-1,-1,id); if (holder != source.choices[at]) place = this.projection(place,"deref",holder,-1,-1,id);
+      this.emit("store",-1,[value],this.projection(place,"field",valueType,-1,field,id),-1,"",id); this.terminate("jump",-1,[join],id);
+      if (next >= 0) this.block = next;
+    }
+    this.block = join;
+  }
+  // Lee el campo `name` de la alternativa que haya, convertido al tipo común.
+  commonField(place: number, choices: number[], name: string, typeId: number, id: number): number {
+    if (this.result.types[typeId] == "boolean") { const known: number = this.discriminate(place,choices,name,"boolean:true",id); if (known >= 0) return known; }
+    if (this.result.typeDefinitions[typeId].resource) { this.fail(id,"No se puede leer '"+name+"' de una unión: es un recurso; estrecha antes la unión"); return -1; }
+    const result: number = this.local(-1,typeId,false,id); this.track(result); const join: number = this.newBlock(id);
+    for (let at: number = 0; at < choices.length; at = at+1) {
+      const holder: number = this.sumObject(choices[at]); const field: number = this.fieldIndex(holder,name);
+      if (field < 0 || field >= this.result.typeDefinitions[holder].fields.length) { this.fail(id,"Campo sin identidad de IR: "+name); return -1; }
+      const own: number = this.result.typeDefinitions[holder].fields[field]; let next: number = -1;
+      if (at < choices.length - 1) { const yes: number = this.newBlock(id); next = this.newBlock(id); this.terminate("branch",this.typeTest(place,choices[at],id),[yes,next],id); this.block = yes; }
+      let value: number = -1; const text: string = this.result.types[own];
+      if (literalType(text) && splitTypes(text,"|").length == 1) value = this.emit("constant",this.typeId(literalKind(text),id),[],-1,-1,literalValue(text),id);
+      else {
+        let source: number = this.projection(place,"checkedView",choices[at],-1,-1,id); if (holder != choices[at]) source = this.projection(source,"deref",holder,-1,-1,id);
+        value = this.emit("load",own,[],this.projection(source,"field",own,-1,field,id),-1,"",id);
+      }
+      this.emit("store",-1,[this.convert(this.readValue(value,id),typeId,id)],result,-1,"",id); this.terminate("jump",-1,[join],id);
+      if (next >= 0) this.block = next;
+    }
+    this.block = join; return this.emit("load",typeId,[],result,-1,"",id);
   }
   materialize(id: number): number {
     const n = this.node(id);
@@ -395,6 +525,10 @@ export class IrLowering {
   }
   emit(op: string, typeId: number, operands: number[], place: number, callee: number, text: string, id: number): number {
     let value: number = -1;
+    if (place >= 0 && this.readOnlyPlaces.length > 0 && (op == "address" || (op == "borrow" && text == "ref") || (op == "store" && this.result.functions[this.currentFunction].places[place].kind != "local"))) {
+      let root: number = place; while (root >= 0 && this.result.functions[this.currentFunction].places[root].kind != "local") root = ["ref","ptr","rc"].includes(this.result.typeDefinitions[this.result.functions[this.currentFunction].places[this.result.functions[this.currentFunction].places[root].base].typeId].kind) ? -1 : this.result.functions[this.currentFunction].places[root].base;
+      if (root >= 0 && this.readOnlyPlaces.includes(root)) this.fail(id,"No se puede modificar aquí a través de una unión: estrecha antes a una sola alternativa");
+    }
     if (typeId >= 0 && this.result.types[typeId] != "void") { value = this.result.functions[this.currentFunction].values.length; this.result.functions[this.currentFunction].values.push(typeId); }
     let instruction: rc<IrInstruction> = new IrInstruction(op,value,typeId,this.source(id));
     const known: number = irOperationIndex(op); if (known >= 0) instruction.effects = irOperations[known].effects;
@@ -645,7 +779,9 @@ export class IrLowering {
   }
   readValue(value: number, id: number): number {
     if (value < 0) return value; const shape = this.result.typeDefinitions[this.valueType(value)];
-    if (["ref","constRef","readonly"].includes(shape.kind)) return this.convert(value,shape.arguments[0],id); return value;
+    if (["ref","constRef","readonly"].includes(shape.kind)) return this.convert(value,shape.arguments[0],id);
+    // Un valor de tipo "a" | "b" opera como el primitivo que es.
+    if (shape.kind == "literal") return this.convert(value,shape.discriminatorType,id); return value;
   }
   expressionInner(id: number): number {
     const n = this.node(id); const kind: NodeKind = n.kind;
@@ -712,6 +848,16 @@ export class IrLowering {
         let p: number = this.materialize(other); if (p < 0) p = this.optionalInput(other,id);
         const present: number = this.optionalPresent(p,id);
         return op == "!=" ? present : this.emit("unary",typeId,[present],-1,-1,"!",id);
+      }
+      // r.kind === "ok": basta con mirar qué alternativa hay.
+      if (["==","!=","===","!=="].includes(op)) {
+        let member: number = left; let key: string = this.constantKey(right); if (key == "") { member = right; key = this.constantKey(left); }
+        if (key != "") {
+          const found: IrDiscriminant = this.discriminant(member);
+          if (found.place >= 0) { const test: number = this.discriminate(found.place,found.choices,found.name,key,id); if (test >= 0) return op == "==" || op == "===" ? test : this.emit("unary",typeId,[test],-1,-1,"!",id);
+            return this.binary(op,this.commonField(found.place,found.choices,found.name,this.typeId(memoryValue(this.checked.files[this.module].types[member]),member),id),this.expression(member == left ? right : left),typeId,id);
+          }
+        }
       }
       if (op == "instanceof") { const value: number = this.expression(left); const target: string = this.resolved(this.checked.files[this.module].types[right]); const result: number = this.emit("typeTest",typeId,[value],-1,-1,"",id); this.result.functions[this.currentFunction].blocks[this.block].instructions[this.result.functions[this.currentFunction].blocks[this.block].instructions.length-1].signature = this.typeId(target.slice(6,target.length),id); return result; }
       const a: number = this.widenLiteral(this.readValue(this.expression(left),left),id); const b: number = this.widenLiteral(this.readValue(this.expression(right),right),id);
@@ -786,7 +932,7 @@ export class IrLowering {
     if (n.kind == NodeKind.CompoundAssignmentExpression) previous = this.emit("load",pt,[],p,-1,"",target);
     let value: number = this.readValue(this.expression(bindingChild(n,EdgeRole.Value)),id);
     if (n.kind == NodeKind.CompoundAssignmentExpression) { const op: string = n.get(AttributeKind.Operator); value = this.binary(op.slice(0,op.length-1),previous,value,pt,id); }
-    value = this.convert(value,pt,id); this.emit("store",-1,[value],p,-1,"",id); return p;
+    value = this.convert(value,pt,id); this.emit("store",-1,[value],p,-1,"",id); this.storeCommon(p,value,target); return p;
   }
   update(id: number, typeId: number): number {
     const n = this.node(id); const target: number = bindingChild(n,EdgeRole.Target);
@@ -796,7 +942,7 @@ export class IrLowering {
     const previous: number = this.emit("load",typeId,[],p,-1,"",target);
     const one: number = this.emit("constant",typeId,[],-1,-1,"1",id);
     const value: number = this.convert(this.binary(n.get(AttributeKind.Operator) == "++" ? "+" : "-",previous,one,typeId,id),typeId,id);
-    this.emit("store",-1,[value],p,-1,"",id);
+    this.emit("store",-1,[value],p,-1,"",id); this.storeCommon(p,value,target);
     return n.get(AttributeKind.Prefix) == "true" ? value : previous;
   }
   // ¿Se puede prestar `id` antes de bifurcar? Solo una variable o un campo con su tipo
@@ -920,7 +1066,13 @@ export class IrLowering {
     if (p >= 0 && this.result.functions[this.currentFunction].places[p].typeId != typeId && this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId].kind == "ref") p = this.projection(p,"deref",typeId,-1,-1,id);
     // Un T | undefined ya comprobado (x != undefined) se lee como T.
     if (p >= 0 && this.narrowedOptional(this.result.functions[this.currentFunction].places[p].typeId,typeId)) p = this.projection(p,"checkedView",typeId,-1,-1,id);
-    else if (p >= 0) p = this.optionalUnionView(p,typeId,id);
+    else if (p >= 0) {
+      const mode: string = this.result.typeDefinitions[typeId].kind; const outer = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId];
+      if (["ref","constRef"].includes(mode) && outer.kind == mode && this.result.functions[this.currentFunction].places[p].typeId != typeId && this.result.typeDefinitions[outer.arguments[0]].kind == "sum") {
+        const inner: number = this.result.typeDefinitions[typeId].arguments[0]; const seen: number = this.exactView(this.sumView(this.projection(p,"deref",outer.arguments[0],-1,-1,id),inner,id),inner,id); return this.emit("borrow",typeId,[],seen,-1,mode,id);
+      }
+      p = this.optionalUnionView(p,typeId,id);
+    }
     const stored: number = this.result.functions[this.currentFunction].places[p].typeId; return this.convert(this.emit("load",stored,[],p,-1,"",id),typeId,id);
   }
   call(id: number, typeId: number, receiver: number = -1, indirect: number = -1, target: number = -1, targetModule: number = -1): number {
@@ -1071,6 +1223,7 @@ export class IrLowering {
     if (args.length == 3) {
       const name: string = this.attributeOf(args[1],AttributeKind.Value); let field: number = -1; for (let at: number = 0; at < this.result.typeDefinitions[subjectType].names.length; at = at+1) if (this.result.typeDefinitions[subjectType].names[at] == name) field = at;
       if (field >= 0) discriminator = this.projection(subject,"field",this.result.typeDefinitions[subjectType].fields[field],-1,field,id);
+      else if (this.result.typeDefinitions[subjectType].kind == "sum") discriminator = -1;
       else if (!["Optional","Result"].includes(this.result.typeDefinitions[subjectType].kind)) { this.fail(id,"Discriminador sin campo IR"); return -1; }
     }
     const result: number = this.result.types[typeId] == "void" ? -1 : this.local(-1,typeId,false,id); if (result >= 0) this.track(result);
@@ -1083,6 +1236,11 @@ export class IrLowering {
         if (name == "whenType") {
           const tested: number = this.typeId(key.slice(5,key.length),e.node); const view: number = this.emit("borrow",this.typeId("constRef<"+this.result.types[subjectType]+">",id),[],subject,-1,"constRef",id);
           condition = this.emit("typeTest",this.typeId("boolean",id),[view],-1,-1,"",e.node); this.result.functions[this.currentFunction].blocks[this.block].instructions[this.result.functions[this.currentFunction].blocks[this.block].instructions.length-1].signature = tested;
+        } else if (discriminator < 0) {
+          // match(r, "kind", […]) sobre una unión de objetos.
+          const field: string = this.attributeOf(args[1],AttributeKind.Value); const choices: number[] = this.sumChoices(args[0],subjectType);
+          condition = this.discriminate(subject,choices,field,key,e.node);
+          if (condition < 0) condition = this.binary("==",this.commonField(subject,choices,field,this.typeId(this.commonFieldType(choices,field),id),e.node),this.expression(values[0]),this.typeId("boolean",id),e.node);
         } else {
           let input: number = -1;
           if (args.length == 3 && ["Optional","Result"].includes(this.result.typeDefinitions[subjectType].kind)) { const name: string = this.attributeOf(args[1],AttributeKind.Value); const source: number = this.emit("load",subjectType,[],subject,-1,"",id); input = this.emit("property",this.typeId(name == "ok" ? "boolean" : "string",id),[source],-1,-1,name,id); }
@@ -1097,14 +1255,20 @@ export class IrLowering {
     if (!fallback && this.open()) { this.cleanup(0,id); this.terminate("trap",-1,[],id); }
     this.block = join; return result < 0 ? -1 : this.emit(this.result.typeDefinitions[typeId].resource ? "move" : "load",typeId,[],result,-1,"",id);
   }
+  // Tipo que abarca el campo en todas las alternativas: el primitivo si son literales.
+  commonFieldType(choices: number[], name: string): string {
+    let found: string[] = [];
+    for (const choice of choices) { const holder: number = this.sumObject(choice); const at: number = this.fieldIndex(holder,name); if (at < 0) continue; for (const part of splitTypes(this.result.types[this.result.typeDefinitions[holder].fields[at]],"|")) { const wide: string = literalType(part) ? literalKind(part) : part; if (!found.includes(wide)) found.push(wide); } }
+    return found.join("|");
+  }
   matchCallback(callback: number, subject: number, result: number, resultType: number, id: number): void {
     const callable: number = this.expression(callback); const signature: number = this.valueType(callable); const parts = this.result.typeDefinitions[signature].arguments; let operands: number[] = [callable];
     if (parts.length > 1) {
       const formal: number = parts[0]; const mode: string = this.result.typeDefinitions[formal].kind; let p: number = subject;
       if (["ref","constRef"].includes(mode)) {
-        const expected: number = this.result.typeDefinitions[formal].arguments[0]; if (expected != this.result.functions[this.currentFunction].places[p].typeId) p = this.projection(p,"checkedView",expected,-1,-1,id);
+        const expected: number = this.result.typeDefinitions[formal].arguments[0]; if (expected != this.result.functions[this.currentFunction].places[p].typeId) p = this.result.typeDefinitions[expected].kind == "sum" ? this.exactView(p,expected,id) : this.projection(p,"checkedView",expected,-1,-1,id);
         operands.push(this.emit("borrow",formal,[],p,-1,mode,id));
-      } else { const actual: number = this.result.functions[this.currentFunction].places[p].typeId; operands.push(this.convert(this.emit(this.result.typeDefinitions[actual].resource ? "move" : "load",actual,[],p,-1,"",id),formal,id)); }
+      } else { if (!this.result.typeDefinitions[formal].resource) p = this.sumView(p,formal,id); const actual: number = this.result.functions[this.currentFunction].places[p].typeId; operands.push(this.convert(this.emit(this.result.typeDefinitions[actual].resource ? "move" : "load",actual,[],p,-1,"",id),formal,id)); }
     }
     const value: number = this.emit("callIndirect",parts[parts.length-1],operands,-1,-1,"",id); this.result.functions[this.currentFunction].blocks[this.block].instructions[this.result.functions[this.currentFunction].blocks[this.block].instructions.length-1].signature = signature;
     if (result >= 0) this.emit("store",-1,[this.convert(value,resultType,id)],result,-1,"",id);
@@ -1168,7 +1332,7 @@ export class IrLowering {
     if (shape.kind != "Optional" || shape.arguments.length != 1) return p;
     const inner: number = shape.arguments[0];
     if (inner == expected || !["union","sum"].includes(this.result.typeDefinitions[inner].kind)) return p;
-    return this.projection(this.projection(p,"checkedView",inner,-1,-1,id),"checkedView",expected,-1,-1,id);
+    const present: number = this.projection(p,"checkedView",inner,-1,-1,id); return this.result.typeDefinitions[inner].kind == "union" || this.result.typeDefinitions[inner].arguments.includes(expected) ? this.projection(present,"checkedView",expected,-1,-1,id) : present;
   }
   narrowedOptional(actual: number, expected: number): boolean {
     if (actual == expected || actual < 0 || expected < 0) return false;
@@ -1396,19 +1560,37 @@ export class IrLowering {
     if (["length","size","kind","ok"].includes(name) && (valueReceiver == "string" || valueReceiver.endsWith("[]") || fixedArraySize(valueReceiver) >= 0 || semanticTuple(valueReceiver) || ["Map","Set","Optional","Result"].includes(genericBase(valueReceiver)))) { const input: number = bindingChild(n,EdgeRole.Object); const actual: number = this.typeId(this.checked.files[this.module].types[input],input); let value: number = -1;
       // #289: si el receptor es un place se lee prestado (sin copiar el array o el string).
       if (this.result.typeDefinitions[actual].resource || (this.purePlace(input) && (["array","Map","Set"].includes(this.result.typeDefinitions[actual].kind) || this.result.types[actual] == "string"))) value = this.emit("borrow",this.typeId("constRef<"+this.result.types[actual]+">",id),[],this.rootPlace(input),-1,"constRef",id); else value = this.expression(input); return this.emit("property",typeId,[value],-1,-1,name,id); }
-    return this.emit("load",typeId,[],this.rootPlace(id),-1,"",id);
+    const place: number = this.rootPlace(id); if (place < 0) return -1; const stored: number = this.result.functions[this.currentFunction].places[place].typeId;
+    return this.convert(this.emit("load",stored,[],place,-1,"",id),typeId,id);
+  }
+  definite(found: constRef<IrDiscriminant>, keys: string[]): boolean {
+    for (const choice of found.choices) {
+      const holder: number = this.sumObject(choice); const at: number = this.fieldIndex(holder,found.name); if (at < 0 || at >= this.result.typeDefinitions[holder].fields.length) return false;
+      const own: string = this.result.types[this.result.typeDefinitions[holder].fields[at]]; if (!literalType(own) || splitTypes(own,"|").length > 1) return false;
+    }
+    for (const key of keys) {
+      let matches: number = 0; for (const choice of found.choices) { const holder: number = this.sumObject(choice); if (this.literalKey(this.result.types[this.result.typeDefinitions[holder].fields[this.fieldIndex(holder,found.name)]]) == key) matches = matches+1; }
+      if (matches > 1 && matches < found.choices.length - 1) return false;
+    }
+    return true;
   }
   switchStatement(id: number): void {
-    const n = this.node(id); const value: number = this.expression(bindingChild(n,EdgeRole.Discriminant));
+    const n = this.node(id); const subject: number = bindingChild(n,EdgeRole.Discriminant); const found: IrDiscriminant = this.discriminant(subject); let value: number = -1; let labels: string[] = [];
+    if (found.place >= 0) for (const e of n.edges) if (e.role == EdgeRole.Clauses) for (const item of this.node(e.node).edges) if (item.role == EdgeRole.Labels) labels.push(this.checked.files[this.module].caseValues[item.node]);
+    if (found.place < 0 || !this.definite(found,labels)) value = found.place < 0 ? this.readValue(this.expression(subject),id) : this.commonField(found.place,found.choices,found.name,this.typeId(memoryValue(this.checked.files[this.module].types[subject]),id),id);
+    value = this.readValue(value,id);
+    const total: boolean = this.checked.files[this.module].matchCoverage[id] == "total";
     const end: number = this.newBlock(id); let clauses: number[] = []; let blocks: number[] = []; let fallback: number = end;
     for (const e of n.edges) if (e.role == EdgeRole.Clauses) { clauses.push(e.node); const b: number = this.newBlock(e.node); blocks.push(b); if (this.kindOf(e.node) == NodeKind.DefaultClause) fallback = b; }
     for (let c: number = 0; c < clauses.length; c = c+1) for (const e of this.node(clauses[c]).edges) if (e.role == EdgeRole.Labels) {
       const key: string = this.checked.files[this.module].caseValues[e.node]; const split: number = key.indexOf(":",0);
-      const label: number = this.emit("constant",this.valueType(value),[],-1,-1,key.slice(split+1,key.length),e.node);
+      if (value < 0) { const next: number = this.newBlock(id); this.terminate("branch",this.discriminate(found.place,found.choices,found.name,key,e.node),[blocks[c],next],id); this.block = next; continue; }
+      const plain: string = this.result.types[this.valueType(value)]; const label: number = this.emit("constant",literalType(plain) ? this.typeId(literalKind(plain),e.node) : this.valueType(value),[],-1,-1,key.slice(split+1,key.length),e.node);
       const comparison: number = this.emit("binary",this.typeId("boolean",id),[value,label],-1,-1,"==",e.node);
       const next: number = this.newBlock(id); this.terminate("branch",comparison,[blocks[c],next],id); this.block = next;
     }
-    this.terminate("jump",-1,[fallback],id); this.breakTargets.push(end); this.breakDepths.push(this.cleanupScopes.length);
+    // Un switch que cubre todos los casos no puede llegar aquí.
+    if (total && fallback == end) this.terminate("trap",-1,[],id); else this.terminate("jump",-1,[fallback],id); this.breakTargets.push(end); this.breakDepths.push(this.cleanupScopes.length);
     for (let c: number = 0; c < clauses.length; c = c+1) { this.block = blocks[c]; for (const e of this.node(clauses[c]).edges) if (e.role == EdgeRole.Body) this.statement(e.node); if (this.open()) this.terminate("jump",-1,[c+1 < blocks.length ? blocks[c+1] : end],clauses[c]); }
     this.breakTargets.pop(); this.breakDepths.pop(); this.block = end;
   }
@@ -1713,7 +1895,7 @@ export class IrLowering {
     }
     for (let f: number = 0; f < this.result.functions.length; f = f+1) {
       if (trace && (f == 0 || Date.now()-reported >= 1000)) { reported = Date.now(); progressDetail("frontend: IR: función "+(f+1)+" de "+this.result.functions.length+" descubiertas ("+(reported-started)+" ms)"); }
-      this.currentFunction = f; this.module = this.functionModules[f]; this.symbols = []; this.breakTargets = []; this.continueTargets = []; this.breakDepths = []; this.continueDepths = []; this.cleanupScopes = [new IrCleanupScope()];
+      this.currentFunction = f; this.module = this.functionModules[f]; this.symbols = []; this.breakTargets = []; this.continueTargets = []; this.breakDepths = []; this.continueDepths = []; this.readOnlyPlaces = []; this.readOnlyFields = []; this.cleanupScopes = [new IrCleanupScope()];
       const id: number = this.functionNodes[f]; this.block = this.newBlock(id);
       if (this.result.functions[f].name == "$fini") {
         for (let g: number = this.globalSymbols.length-1; g >= 0; g = g-1) if (this.result.globals[g].source.moduleId == this.checked.moduleRecords[this.module].id && this.result.typeDefinitions[this.result.globals[g].typeId].resource) this.emit("dropRemaining",-1,[],this.place(this.globalSymbols[g],id),-1,"",id);
