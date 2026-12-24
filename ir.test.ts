@@ -412,6 +412,22 @@ for(const [name,source,expected] of [
  ["assignment receiver",'let n=0;let xs:number[][]=[[1],[2]];function next():number{n+=1;return 0;}(xs[next()]=[3]).push(4);print(n,xs[0].length);',["1 2"]],
 ] as const) test(`native IR regression ${name}`,()=>assert.deepEqual(execute(run(source)),expected));
 
+// Llamadas directas (direct-calls.ts): a una closure conocida se la llama por su nombre.
+for(const [name,source,expected,indirect] of [
+ ["callbacks de match",'function f(n:number):string{return match(n,[when(0,(v:number):string=>"cero"),otherwise((v:number):string=>"otro "+v)]);}print(f(0),f(3));',["cero otro 3"],0],
+ ["captura por referencia",'function f():number{let t=0;const add=(v:number):void=>{t+=v;};for(let i=0;i<4;i+=1)add(i);t+=10;return t;}print(f());',["16"],0],
+ ["captura por valor: la instantánea no cambia",'function f():number{let s=0;for(const e of [1,2,3]){const g=():number=>e*10;s+=g()+g();}return s;}print(f());',["120"],0],
+ ["función anidada recursiva",'function f(n:number):number{let t=0;function add(v:number):void{t+=v;if(v>0)add(v-1);}add(n);return t;}print(f(4));',["10"],0],
+ ["closure dentro de closure",'function f(k:number):number{let t=0;const a=(x:number):number=>{const b=(y:number):number=>{t+=y;return t+x;};return b(x)+b(1);};return a(k)+t;}print(f(5));',["27"],0],
+ ["en una función async",'async function f():Promise<number>{const g=(v:number):number=>v+1;return g(1)+g(2);}print(await f());',["5"],0],
+ ["reasignada: sigue indirecta",'function f(b:boolean):number{let g=(v:number):number=>v+1;if(b)g=(v:number):number=>v*10;return g(4);}print(f(true),f(false));',["40 5"],1],
+ ["guardada y llamada: conserva su entorno",'function f(n:number):number{const g=(v:number):number=>v+n;const xs:((v:number)=>number)[]=[g];return g(1)+xs[0](2);}print(f(10));',["23"],2],
+ ["sin capturas, guardada y llamada: solo la primera es directa",'const g=(v:number):number=>v+1;function f():number{const h=(v:number):number=>v*2;const xs:((v:number)=>number)[]=[h];return h(1)+xs[0](2);}print(f());',["6"],1],
+] as const)test(`llamadas directas: ${name}`,()=>{
+ const ir=run(source);assert.deepEqual(execute(ir),expected);assert.equal(instructions(ir).filter((i:any)=>i.op==="callIndirect").length,indirect);
+ if(indirect===0)assert.equal(instructions(ir).filter((i:any)=>i.op==="closure").length,0);
+});
+
 for(const [mode,source] of [
  ["early-end-arm",'function f(flag:boolean):void{let n=1;const r=constRef(n);if(flag)print(0);print(r);}f(true);'],
  ["fixed-count",'const xs:number[2]=[1,2];print(xs[0]);'],
@@ -421,7 +437,7 @@ for(const [mode,source] of [
  ["runtime-type",'console.log(1);'],
  ["place-type",'function f(n:number):number{return n;}print(f(1));'],
  ["value-type",'print(1);'],
- ["capture-table",'function f(n:number):number{const g=():number=>n+1;return g();}print(f(1));'],
+ ["capture-table",'function f(n:number):()=>number{const g=():number=>n+1;return g;}print(f(1)());'],
  ["lease-mode",'function f():void{let n=1;const r=constRef(n);print(r);}f();'],
  ...["frame-values","frame-places","frame-index","no-resume","duplicate-resume","resume-entry"].map(mode=>[mode,'async function one():Promise<number>{return 1;}async function f(n:number):Promise<number>{return n+await one();}print(await f(2));']),
 ] as const) test(`native verifier rejects table/continuation corruption ${mode}`,()=>{

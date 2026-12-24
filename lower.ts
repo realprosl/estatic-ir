@@ -11,6 +11,7 @@ import { finishBorrows } from "./borrows";
 import { preserveContracts } from "./contracts";
 import { verifyIr } from "./verify";
 import { inferIntegers } from "./integers";
+import { directCalls } from "./direct-calls";
 import { moveLastUses } from "./last-use";
 import { progressDetail } from "../platform/index";
 import { decodeEscapes } from "../lexer/index";
@@ -1767,6 +1768,8 @@ export class IrLowering {
     profileEnd("ir-lowering",loweringProfile,"functions="+numberToString(this.result.functions.length)+" types="+numberToString(this.result.types.length)+" blocks="+numberToString(blockCount));
     const borrowsProfile=profileBegin();
     if (trace) progressDetail("frontend: IR: finalizando préstamos ("+(Date.now()-started)+" ms)");
+    // Antes que los enteros y los préstamos: así ven la llamada directa.
+    if (this.result.diagnostics.length == 0) this.result = directCalls(this.result);
     // #285: variables locales enteras como i64 en vez de double.
     if (this.result.diagnostics.length == 0) this.result = inferIntegers(this.result);
     if (this.result.diagnostics.length == 0) this.result = finishBorrows(this.result);
