@@ -79,7 +79,8 @@ export class IrProject {
   runtimeContracts: IrRuntimeContract[];
   typeDefinitions: rc<IrType>[]; finalizationOrder: number[];
   types: string[]; modules: IrModule[]; globals: rc<IrPlace>[]; functions: rc<IrFunction>[]; initializationOrder: number[]; entry: number; diagnostics: IrIssue[]; success: boolean;
-  constructor() { this.workers = []; this.dispatches = []; this.effectContracts = []; this.annotations = []; this.runtimeContracts = []; this.typeDefinitions = []; this.finalizationOrder = []; this.types = []; this.modules = []; this.globals = []; this.functions = []; this.initializationOrder = []; this.entry = -1; this.diagnostics = []; this.success = false; }
+  nulls: boolean; // el programa distingue null de undefined
+  constructor() { this.nulls = false; this.workers = []; this.dispatches = []; this.effectContracts = []; this.annotations = []; this.runtimeContracts = []; this.typeDefinitions = []; this.finalizationOrder = []; this.types = []; this.modules = []; this.globals = []; this.functions = []; this.initializationOrder = []; this.entry = -1; this.diagnostics = []; this.success = false; }
 }
 
 // Concrete method identities for structural interface dispatch, resolved by the producer.
