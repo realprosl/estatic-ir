@@ -43,7 +43,7 @@ function localValue(kind: string): boolean { return ["VariableDeclaration","Usin
 // Lo que puede lanzar una excepción (o llamar a quien la lanza).
 const throwingOps: string[] = ["call","callIndirect","interfaceCall","runtimeCall","intrinsic","backendEscape","resume","iterator","iterHasNext","iterNext"];
 export class IrLowering {
-  interfaceFrom: number[]; interfaceTo: number[]; sharedFrom: number[]; sharedTo: number[];
+  sharedSymbols: Set<number>; scopedSymbols: Set<number>; interfaceFrom: number[]; interfaceTo: number[]; sharedFrom: number[]; sharedTo: number[];
   dispatchInterfaces: number[]; dispatchNames: string[]; dispatchSignatures: number[];
   contextFrom: string[]; contextTo: string[];
   graph: ModuleGraph; binding: BindingResult; checked: CheckResult; result: IrProject; resourceIndex: ResourceFields; typeIndex: Map<string,number>;
@@ -67,7 +67,7 @@ export class IrLowering {
   argumentSymbols: number[]; argumentValues: number[];
   functionModules: number[]; functionNodes: number[]; globalSymbols: number[]; orderState: number[];
   constructor(graph: ModuleGraph, binding: BindingResult, checked: CheckResult) {
-    this.interfaceFrom = []; this.interfaceTo = []; this.sharedFrom = []; this.sharedTo = []; this.dispatchInterfaces = []; this.dispatchNames = []; this.dispatchSignatures = [];
+    this.sharedSymbols = new Set<number>(); this.scopedSymbols = new Set<number>(); for (const capture of checked.captures) { if (["shared","scoped"].includes(capture.mode)) this.sharedSymbols.add(capture.symbol); if (capture.mode == "scoped") this.scopedSymbols.add(capture.symbol); } this.interfaceFrom = []; this.interfaceTo = []; this.sharedFrom = []; this.sharedTo = []; this.dispatchInterfaces = []; this.dispatchNames = []; this.dispatchSignatures = [];
     this.contextFrom = []; this.contextTo = [];
     this.graph = graph; claimGraph(this.graph); this.binding = binding; this.checked = checked; this.result = new IrProject(); this.resourceIndex = new ResourceFields(); this.typeIndex = new Map<string,number>(); this.jsonText = ""; this.jsonAt = 0; this.jsonEscapes = false;
     this.nodeOffsets = []; this.sourceIndex = []; this.sources = []; this.receiverSymbols = []; this.symbolByIdentity = new Map<string,number>();
@@ -652,8 +652,22 @@ export class IrLowering {
     const identity: string = symbol >= 0 ? this.checked.symbolIds[symbol] : "";
     { const pendingPush: rc<IrPlace> = new IrPlace(identity,typeId,-1,parameter,this.source(id)); this.result.functions[this.currentFunction].places.push(pendingPush); }
     if (symbol >= 0) this.result.functions[this.currentFunction].places[place].name = this.binding.symbols[symbol].name;
-    return place;
+    if (parameter) this.freshCell(place,"parameter",id); return place;
   }
+  // Una variable compartida con closures que sobreviven a la función vive en una celda. Cada vez que
+  // se declara (cada vuelta de un bucle) estrena una; "copy" la separa conservando el valor.
+  freshCell(place: number, text: string, id: number): void {
+    const symbol: number = this.symbols[place]; const p = this.result.functions[this.currentFunction].places[place];
+    if (symbol >= 0 && this.sharedSymbols.has(symbol) && p.global < 0 && p.kind == "local") this.emit("cell",-1,[],place,-1,text == "" && this.scopedSymbols.has(symbol) ? "scoped" : text,id);
+  }
+  // Las variables compartidas de un bloque existen desde que se entra en él: una closure puede
+  // capturar la que se declara después.
+  hoistShared(id: number): void {
+    if (this.sharedSymbols.size == 0) return;
+    for (const symbol of this.sharedSymbols) { const s = this.binding.symbols[symbol]; if (s.kind == "VariableDeclaration" && s.module == this.module && s.scope >= 0 && this.binding.files[s.module].nodeScopes[id] == s.scope && !this.globalSymbols.includes(symbol) && this.binding.files[s.module].parents[s.node] == id) this.variable(symbol,this.typeId(this.checked.symbolTypes[symbol],s.node),s.node); }
+  }
+  // Una variable nueva del programa.
+  variable(symbol: number, typeId: number, id: number): number { if (this.sharedSymbols.has(symbol)) { const early: number = irIndex(this.symbols,symbol); if (early >= 0) return early; } const place: number = this.local(symbol,typeId,false,id); this.freshCell(place,"",id); return place; }
   memberFor(text: string, name: string, signature: string = ""): number {
     const nominal: number = canonicalSymbol(memoryValue(text)); if (nominal < 0) return -1;
     const owner = this.binding.symbols[nominal];
@@ -1291,7 +1305,7 @@ export class IrLowering {
       const captured = this.binding.symbols[capture.symbol]; if (captured.kind == "FunctionDeclaration") continue;
       this.result.functions[index].captureSymbols.push(this.checked.symbolIds[capture.symbol]);
       { const pendingPush = this.typeId(this.checked.symbolTypes[capture.symbol],id); this.result.functions[index].captureTypes.push(pendingPush); }
-      this.result.functions[index].captureModes.push(capture.mode);
+      this.result.functions[index].captureModes.push(capture.mode == "scoped" ? "shared" : capture.mode);
     }
     this.module = previousModule; this.currentFunction = previousFunction; return index;
   }
@@ -1304,7 +1318,7 @@ export class IrLowering {
       if (argument >= 0) { captures.push(this.convert(argument,typeId,source)); continue; }
       let p: number = this.place(symbol,source);
       if (p >= 0 && this.result.functions[this.currentFunction].places[p].typeId != typeId) { const shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId]; if (["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(shape.kind) && shape.arguments[0] == typeId) p = this.projection(p,"deref",typeId,-1,-1,source); }
-      captures.push(this.result.functions[callee].captureModes[at] == "reference" ? this.emit("address",this.typeId("ref<"+this.result.types[typeId]+">",source),[],p,-1,"",source) : this.emit("load",typeId,[],p,-1,"",source));
+      captures.push(this.result.functions[callee].captureModes[at] == "shared" ? this.emit("share",this.typeId("ref<"+this.result.types[typeId]+">",source),[],p,-1,"",source) : this.result.functions[callee].captureModes[at] == "reference" ? this.emit("address",this.typeId("ref<"+this.result.types[typeId]+">",source),[],p,-1,"",source) : this.emit("load",typeId,[],p,-1,"",source));
     }
     return this.emit("closure",this.typeId(signature,source),captures,-1,callee,"",source);
   }
@@ -1667,7 +1681,7 @@ export class IrLowering {
     const held = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[input].typeId]; if (["ref","constRef","rc","constRc"].includes(held.kind)) input = this.projection(input,"deref",held.arguments[0],-1,-1,id);
     const sourceType: number = this.result.functions[this.currentFunction].places[input].typeId; let position: number = 0;
     for (const e of n.edges) if (e.role == EdgeRole.ArrayBindings || e.role == EdgeRole.ObjectBindings) {
-      const item = this.node(e.node); const symbol: number = this.binding.files[this.module].declarations[e.node]; const expected: number = this.typeId(this.checked.files[this.module].types[e.node],e.node); const target: number = this.globalSymbols.includes(symbol) ? this.place(symbol,e.node) : this.local(symbol,expected,false,e.node);
+      const item = this.node(e.node); const symbol: number = this.binding.files[this.module].declarations[e.node]; const expected: number = this.typeId(this.checked.files[this.module].types[e.node],e.node); const target: number = this.globalSymbols.includes(symbol) ? this.place(symbol,e.node) : this.variable(symbol,expected,e.node);
       const fallback: number = bindingChild(item,EdgeRole.DefaultValue); let projected: number = -1; let condition: number = -1; let optionalField: boolean = false;
       if (e.role == EdgeRole.ArrayBindings) {
         const index: number = this.emit("constant",this.typeId("number",id),[],-1,-1,numberToString(position),e.node);
@@ -1904,7 +1918,7 @@ export class IrLowering {
     const task: number = this.runtime("AsyncGenerator.step",this.typeId("Promise<"+this.result.types[optional]+">",id),[generator],id,["runtime","opaque"]);
     const next: number = this.suspendTask(id,task,optional); const slot: number = this.local(-1,optional,false,id); this.emit("store",-1,[next],slot,-1,"",id); this.track(slot);
     const condition: number = this.optionalPresent(slot,id); this.terminate("branch",condition,[body,end],id);
-    this.block = body; this.emit("store",-1,[this.optionalPayload(slot,id)],target,-1,"",id); this.cleanupScopes.push(new IrCleanupScope()); this.track(target);
+    this.block = body; this.freshCell(target,"",id); this.emit("store",-1,[this.optionalPayload(slot,id)],target,-1,"",id); this.cleanupScopes.push(new IrCleanupScope()); this.track(target);
     this.breakTargets.push(end); this.continueTargets.push(test); this.breakDepths.push(this.cleanupScopes.length-1); this.continueDepths.push(this.cleanupScopes.length-1);
     this.statement(bindingChild(n,EdgeRole.Body)); if (this.open()) { this.cleanup(this.cleanupScopes.length-1,id); this.terminate("jump",-1,[test],id); }
     this.cleanupScopes.pop(); this.breakTargets.pop(); this.continueTargets.pop(); this.breakDepths.pop(); this.continueDepths.pop(); this.block = end;
@@ -1921,7 +1935,7 @@ export class IrLowering {
     const test: number = this.newBlock(id); const body: number = this.newBlock(id); const end: number = this.newBlock(id); this.terminate("jump",-1,[test],id); this.block = test;
     const condition: number = this.emit("iterHasNext",this.typeId("boolean",id),[cursor],-1,-1,"",id); this.terminate("branch",condition,[body,end],id);
     this.block = body; let value: number = this.emit("iterNext",yielded,[cursor],-1,-1,awaited ? "take" : "read",id); if (awaited) value = this.suspendTask(id,value,bindingType);
-    this.emit("store",-1,[value],target,-1,"",id); this.cleanupScopes.push(new IrCleanupScope()); this.track(target);
+    this.freshCell(target,"",id); this.emit("store",-1,[value],target,-1,"",id); this.cleanupScopes.push(new IrCleanupScope()); this.track(target);
     this.breakTargets.push(end); this.continueTargets.push(test); this.breakDepths.push(this.cleanupScopes.length-1); this.continueDepths.push(this.cleanupScopes.length-1);
     this.statement(bindingChild(n,EdgeRole.Body)); if (this.open()) { this.cleanup(this.cleanupScopes.length-1,id); this.terminate("jump",-1,[test],id); }
     this.cleanupScopes.pop(); this.breakTargets.pop(); this.continueTargets.pop(); this.breakDepths.pop(); this.continueDepths.pop(); this.block = end;
@@ -1936,7 +1950,7 @@ export class IrLowering {
   statement(id: number): void {
     if (id < 0 || !this.open()) return;
     const n = this.node(id); const kind: NodeKind = n.kind;
-    if (kind == NodeKind.Program || kind == NodeKind.BlockStatement) { this.cleanupScopes.push(new IrCleanupScope()); for (const e of n.edges) if (e.role == EdgeRole.Statements) this.statement(e.node); if (this.open()) this.cleanup(this.cleanupScopes.length-1,id); this.cleanupScopes.pop(); return; }
+    if (kind == NodeKind.Program || kind == NodeKind.BlockStatement) { this.cleanupScopes.push(new IrCleanupScope()); this.hoistShared(id); for (const e of n.edges) if (e.role == EdgeRole.Statements) this.statement(e.node); if (this.open()) this.cleanup(this.cleanupScopes.length-1,id); this.cleanupScopes.pop(); return; }
     if (kind == NodeKind.FunctionDeclaration) {
       return;
     }
@@ -1952,7 +1966,7 @@ export class IrLowering {
     if (kind == NodeKind.VariableDeclaration || kind == NodeKind.UsingDeclaration) {
       if (n.get(AttributeKind.Pattern) != "") { this.destructuring(id); return; }
       const symbol: number = this.binding.files[this.module].declarations[id]; const typeId: number = this.typeId(this.checked.files[this.module].types[id],id);
-      const p: number = this.globalSymbols.includes(symbol) ? this.place(symbol,id) : this.local(symbol,typeId,false,id);
+      const p: number = this.globalSymbols.includes(symbol) ? this.place(symbol,id) : this.variable(symbol,typeId,id);
       const initializer: number = bindingChild(n,EdgeRole.Initializer);
       if (initializer < 0 && this.result.typeDefinitions[typeId].kind == "Optional") { this.emit("store",-1,[this.emit("none",typeId,[],-1,-1,"",id)],p,-1,"",id); if (!this.globalSymbols.includes(symbol)) this.track(p); return; }
       if (initializer < 0) { this.fail(id,"Variable sin inicializador"); return; }
@@ -1978,14 +1992,15 @@ export class IrLowering {
     }
     if (kind == NodeKind.WhileStatement || kind == NodeKind.ForStatement) {
       this.cleanupScopes.push(new IrCleanupScope());
-      this.statement(bindingChild(n,EdgeRole.Initializer));
+      const declared: number = this.symbols.length; this.statement(bindingChild(n,EdgeRole.Initializer)); const last: number = this.symbols.length;
       const test: number = this.newBlock(id); const body: number = this.newBlock(id); const increment: number = this.newBlock(id); const end: number = this.newBlock(id);
       this.terminate("jump",-1,[test],id); this.block = test;
       const condition: number = bindingChild(n,EdgeRole.Condition);
       if (condition >= 0) this.terminate("branch",this.truth(condition),[body,end],id); else this.terminate("jump",-1,[body],id);
       this.breakTargets.push(end); this.continueTargets.push(increment); this.breakDepths.push(this.cleanupScopes.length); this.continueDepths.push(this.cleanupScopes.length); this.block = body; this.statement(bindingChild(n,EdgeRole.Body));
       if (this.open()) this.terminate("jump",-1,[increment],id);
-      this.block = increment; this.expression(bindingChild(n,EdgeRole.Increment)); this.terminate("jump",-1,[test],id);
+      this.block = increment; for (let p: number = declared; p < last; p = p+1) this.freshCell(p,"copy",id);
+      this.expression(bindingChild(n,EdgeRole.Increment)); this.terminate("jump",-1,[test],id);
       this.breakTargets.pop(); this.continueTargets.pop(); this.breakDepths.pop(); this.continueDepths.pop(); this.block = end; this.cleanup(this.cleanupScopes.length-1,id); this.cleanupScopes.pop(); return;
     }
     if (kind == NodeKind.BreakStatement || kind == NodeKind.ContinueStatement) {
@@ -2261,4 +2276,19 @@ export class IrLowering {
     this.result.success = this.result.diagnostics.length == 0; return this.result;
   }
 }
-export function lowerProject(graph: ModuleGraph, binding: BindingResult, checked: CheckResult, trace: boolean = false): IrProject { let lowering = new IrLowering(graph,binding,checked); return lowering.run(trace); }
+export function lowerProject(graph: ModuleGraph, binding: BindingResult, checked: CheckResult, trace: boolean = false): IrProject {
+  let lowering = new IrLowering(graph,binding,checked); let result: IrProject = lowering.run(trace); let shared: CheckResult = checked;
+  // Dos closures vivas que modifican la misma variable, o una y su función: no puede ser un
+  // préstamo exclusivo, así que la comparten. Solo entonces: una celda cuesta más que una referencia.
+  while (shareConflicting(binding,shared,result)) { let again = new IrLowering(graph,binding,shared); result = again.run(trace); }
+  return result;
+}
+function shareConflicting(binding: BindingResult, checked: ref<CheckResult>, result: constRef<IrProject>): boolean {
+  let changed: boolean = false;
+  for (const issue of result.diagnostics) if (issue.symbol != "") {
+    let symbol: number = -1; for (const capture of checked.captures) if (capture.mode == "reference" && checked.symbolIds[capture.symbol] == issue.symbol && binding.symbols[capture.symbol].kind != "receiver") symbol = capture.symbol;
+    if (symbol < 0) continue; changed = true;
+    for (let at: number = 0; at < checked.captures.length; at = at+1) if (checked.captures[at].symbol == symbol) checked.captures[at].mode = "shared";
+  }
+  return changed;
+}

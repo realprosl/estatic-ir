@@ -27,7 +27,8 @@ export class IrBorrowAnalysis {
   }
   uses(i: constRef<IrInstruction>): number[] {
     let result: number[] = []; for (const operand of i.operands) if (operand >= 0 && operand < this.values.length && this.values[operand].values.length > 0) result = irLeaseUnion(result,this.values[operand].values);
-    if (i.place >= 0) result = irLeaseUnion(result,this.placeUses(i.place)); return result;
+    // Dar o estrenar la celda de una variable no usa lo que hay en ella.
+    if (i.place >= 0 && i.op != "share" && i.op != "cell") result = irLeaseUnion(result,this.placeUses(i.place)); return result;
   }
   propagate(): void {
     for (let lease: number = 0; lease < this.body.leases.length; lease = lease+1) if (this.body.leases[lease].value >= 0 && (this.body.leases[lease].value) < this.values.length) this.values[this.body.leases[lease].value].values.push(lease);

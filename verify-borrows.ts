@@ -66,16 +66,20 @@ export function verifyBorrowRoutes(project: constRef<IrProject>, f: rc<IrFunctio
       const uses: number[] = analysis.uses(i); for (const lease of uses) if (!leaseHas(available,lease)) issues.push(new IrIssue("IR_INVALID","Uso de préstamo fuera de su duración CFG",i.source));
       if (accessOf(i.op) == "borrow") {
         if ((i.lease) < 0 || i.lease >= leases || f.leases[i.lease].value != i.result || f.leases[i.lease].place != i.place) { issues.push(new IrIssue("IR_INVALID","Identidad de préstamo inválida",i.source)); continue; }
-        for (let word: number = 0; word < words; word = word+1) if (active[word] != 0) for (let previous: number = word*31; previous < leases && previous < (word+1)*31; previous = previous+1) if (leaseHas(active,previous) && (f.leases[previous].mode == "ref" || f.leases[i.lease].mode == "ref") && !uses.includes(previous) && overlapping(leasePath(paths,f.leases[previous].place),leasePath(paths,i.place))) issues.push(new IrIssue("IR_INVALID","Préstamos incompatibles sobre el mismo place",i.source));
+        for (let word: number = 0; word < words; word = word+1) if (active[word] != 0) for (let previous: number = word*31; previous < leases && previous < (word+1)*31; previous = previous+1) if (leaseHas(active,previous) && (f.leases[previous].mode == "ref" || f.leases[i.lease].mode == "ref") && !uses.includes(previous) && overlapping(leasePath(paths,f.leases[previous].place),leasePath(paths,i.place))) issues.push(new IrIssue("IR_INVALID","Préstamos incompatibles sobre el mismo place",i.source,borrowedVariable(f,previous)));
         leaseSet(active,i.lease); leaseSet(available,i.lease);
       }
       if (accessOf(i.op) == "write" && i.place >= 0) {
-        for (let word: number = 0; word < words; word = word+1) if (active[word] != 0) for (let lease: number = word*31; lease < leases && lease < (word+1)*31; lease = lease+1) if (leaseHas(active,lease) && !uses.includes(lease) && overlapping(leasePath(paths,f.leases[lease].place),leasePath(paths,i.place))) issues.push(new IrIssue("IR_INVALID","Mutación/move/drop con préstamo activo",i.source));
+        for (let word: number = 0; word < words; word = word+1) if (active[word] != 0) for (let lease: number = word*31; lease < leases && lease < (word+1)*31; lease = lease+1) if (leaseHas(active,lease) && !uses.includes(lease) && overlapping(leasePath(paths,f.leases[lease].place),leasePath(paths,i.place))) issues.push(new IrIssue("IR_INVALID","Mutación/move/drop con préstamo activo",i.source,borrowedVariable(f,lease)));
       }
       if (i.op == "endBorrow") { if ((i.lease) < 0 || i.lease >= leases) issues.push(new IrIssue("IR_INVALID","Fin de préstamo inexistente",i.source)); else { leaseClear(active,i.lease); leaseClear(available,i.lease); } }
     }
     if (exitOps.includes(f.blocks[b].terminator) && !leaseEmpty(active)) issues.push(new IrIssue("IR_INVALID","Salida con préstamos activos",f.blocks[b].source));
   }
   return issues;
+}
+// Variable de la que sale un préstamo.
+function borrowedVariable(f: rc<IrFunction>, lease: number): string {
+  let at: number = f.leases[lease].place; while (at >= 0 && at < f.places.length && f.places[at].base >= 0) at = f.places[at].base; return at >= 0 && at < f.places.length ? f.places[at].symbolId : "";
 }
 function leasePath(paths: constRef<string[]>, place: number): string { return place >= 0 && place < paths.length ? paths[place] : "invalid"; }

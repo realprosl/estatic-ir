@@ -136,7 +136,7 @@ export class IrVerifier {
       if ((i.callee) < 0 || i.callee >= this.project.functions.length) this.error(i.source,"Closure sin destino");
       else { const target = this.project.functions[i.callee];
         if (target.signature != this.project.types[i.typeId] || i.operands.length != target.captureTypes.length || !hasResult) this.error(i.source,"Entorno de closure incompatible");
-        for (let at: number = 0; at < i.operands.length && at < target.captureTypes.length; at = at+1) if (this.value(f,i.operands[at])) { const actual: number = f.values[i.operands[at]]; const shape = this.project.typeDefinitions[actual]; if (target.captureModes[at] == "reference" ? shape.kind != "ref" || shape.arguments[0] != target.captureTypes[at] : actual != target.captureTypes[at]) this.error(i.source,"Tipo de captura incompatible"); }
+        for (let at: number = 0; at < i.operands.length && at < target.captureTypes.length; at = at+1) if (this.value(f,i.operands[at])) { const actual: number = f.values[i.operands[at]]; const shape = this.project.typeDefinitions[actual]; if (target.captureModes[at] != "value" ? shape.kind != "ref" || shape.arguments[0] != target.captureTypes[at] : actual != target.captureTypes[at]) this.error(i.source,"Tipo de captura incompatible"); }
       }
     } else if (i.op == "interfaceCall") {
       if (!this.typeId(i.signature) || this.project.typeDefinitions[i.signature].kind != "function" || i.operands.length == 0 || !this.value(f,i.operands[0])) this.error(i.source,"Dispatch de interfaz sin firma/receptor");
@@ -318,7 +318,7 @@ export class IrVerifier {
         if (f.blocks[b].instructions[at].place >= 0 && (f.blocks[b].instructions[at].place) < f.places.length) {
           let root: number = f.blocks[b].instructions[at].place; let steps: number = 0;
           while (f.places[root].base >= 0 && (f.places[root].base) < root && steps < f.places.length) { if (f.places[root].index >= 0) this.use(f,f.places[root].index,b,at,f.blocks[b].instructions[at].source); root = f.places[root].base; steps = steps+1; }
-          if (f.blocks[b].instructions[at].op != "dropRemaining" && f.blocks[b].instructions[at].op != "store" && this.facts[b].reachable && this.slots[f.blocks[b].instructions[at].place] >= 0 && !initialized[this.slots[f.blocks[b].instructions[at].place]]) this.error(f.blocks[b].instructions[at].source,"Load de place sin inicializar en todas las rutas");
+          if (f.blocks[b].instructions[at].op != "dropRemaining" && f.blocks[b].instructions[at].op != "store" && f.blocks[b].instructions[at].op != "cell" && f.blocks[b].instructions[at].op != "share" && this.facts[b].reachable && this.slots[f.blocks[b].instructions[at].place] >= 0 && !initialized[this.slots[f.blocks[b].instructions[at].place]]) this.error(f.blocks[b].instructions[at].source,"Load de place sin inicializar en todas las rutas");
           if (f.blocks[b].instructions[at].op == "store" || f.blocks[b].instructions[at].op == "move" || f.blocks[b].instructions[at].op == "dropRemaining") this.updateInitialization(f,f.blocks[b].instructions[at],initialized);
         }
       }
@@ -452,12 +452,12 @@ function unescapeField(text: string): string {
 }
 function issueLine(kind: string, issue: constRef<IrIssue>): string {
   const s = issue.source;
-  return [kind,escapeField(issue.code),escapeField(issue.message),escapeField(s.moduleId),escapeField(s.sourceHash),escapeField(s.file),numberToString(s.node),numberToString(s.start),numberToString(s.end),escapeField(s.generatedId),numberToString(s.generatedStart),numberToString(s.generatedEnd)].join("\t");
+  return [kind,escapeField(issue.code),escapeField(issue.message),escapeField(s.moduleId),escapeField(s.sourceHash),escapeField(s.file),numberToString(s.node),numberToString(s.start),numberToString(s.end),escapeField(s.generatedId),numberToString(s.generatedStart),numberToString(s.generatedEnd),escapeField(issue.symbol)].join("\t");
 }
 function parseIssueLine(line: string): IrIssue {
   const f: string[] = line.split("\t");
-  if (f.length != 12) return new IrIssue("IR_INVALID","Incidencia de verificación ilegible",new IrSource("","","",-1,0,0));
+  if (f.length != 13) return new IrIssue("IR_INVALID","Incidencia de verificación ilegible",new IrSource("","","",-1,0,0));
   let source: rc<IrSource> = new IrSource(unescapeField(f[3]),unescapeField(f[4]),unescapeField(f[5]),parseInt(f[6]),parseInt(f[7]),parseInt(f[8]));
   source.generatedId = unescapeField(f[9]); source.generatedStart = parseInt(f[10]); source.generatedEnd = parseInt(f[11]);
-  return new IrIssue(unescapeField(f[1]),unescapeField(f[2]),source);
+  return new IrIssue(unescapeField(f[1]),unescapeField(f[2]),source,unescapeField(f[12]));
 }

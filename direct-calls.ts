@@ -35,6 +35,7 @@ class DirectCalls {
     for (let k: number = 0; k < count; k = k+1) {
       if (target.places[k].kind != "capture" || target.places[k].field != k) return false;
       const kind: string = this.project.typeDefinitions[target.captureTypes[k]].kind;
+      if (target.captureModes[k] == "shared") return false;
       if (target.captureModes[k] == "reference" ? ["ref","constRef"].includes(kind) : this.project.typeDefinitions[caller.values[closure.operands[k]]].resource) return false;
     }
     for (let p: number = count; p < target.places.length; p = p+1) if (target.places[p].kind == "capture") return false;

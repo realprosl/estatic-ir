@@ -30,6 +30,10 @@ export const irOperations: rc<IrOperation>[] = [
   new IrOperation("move",           0,  0, "yes",   "",         "write",  ["transfer"]),
   new IrOperation("borrow",         0,  0, "yes",   "",         "borrow", ["borrow"]),
   new IrOperation("address",        0,  0, "yes",   "",         "borrow", ["borrow"]),
+  // Celda nueva para una variable compartida con closures ("copy": con el valor que tenía).
+  new IrOperation("cell",           0,  0, "no",    "untyped",  "write",  ["allocate"]),
+  // La celda misma, para una closure que la comparte: no es un préstamo.
+  new IrOperation("share",          0,  0, "yes",   "",         "read",   ["read"]),
   new IrOperation("dropRemaining",  0,  0, "no",    "untyped",  "write",  ["destroy"]),
   new IrOperation("iterator",       0,  0, "yes",   "",         "read",   []),
   new IrOperation("endBorrow",      0,  0, "no",    "untyped",  "",       []),

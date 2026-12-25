@@ -63,8 +63,9 @@ export class IrModule {
   constructor(id: string, sourceHash: string, file: string, initializer: number) { this.id = id; this.sourceHash = sourceHash; this.file = file; this.initializer = initializer; this.finalizer = -1; }
 }
 export class IrIssue {
-  code: string; message: string; source: rc<IrSource>;
-  constructor(code: string, message: string, source: rc<IrSource>) { this.code = code; this.message = message; this.source = source; }
+  // symbol: la variable prestada, si el problema es un préstamo.
+  code: string; message: string; source: rc<IrSource>; symbol: string;
+  constructor(code: string, message: string, source: rc<IrSource>, symbol: string = "") { this.code = code; this.message = message; this.source = source; this.symbol = symbol; }
 }
 // Punto de entrada de un hilo (#445): `new Worker("file")` ejecuta estos inicializadores.
 export class IrWorker {
