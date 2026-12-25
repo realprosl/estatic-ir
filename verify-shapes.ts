@@ -44,7 +44,8 @@ export function irAssignable(project: constRef<IrProject>, from: number, to: num
   if (["interface","intersection"].includes(b.kind)) {
     for (let field: number = 0; field < b.names.length; field = field+1) { let found: boolean = false;
       for (let source: number = 0; source < a.names.length; source = source+1) if (a.names[source] == b.names[field] && irAssignable(project,a.fields[source],b.fields[field],depth+1)) found = true;
-      if (!found) return false;
+      // Un miembro opcional que la clase no tiene es undefined.
+      if (!found && !(project.typeDefinitions[b.fields[field]].kind == "Optional" && !a.names.includes(b.names[field]))) return false;
     } return true;
   }
   return false;
