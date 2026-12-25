@@ -12,6 +12,12 @@ export function irAssignable(project: constRef<IrProject>, from: number, to: num
   // #243: rc<T> se comparte como constRc<T>.
   if (b.kind == "weak" && ["ref","constRef"].includes(a.kind) && a.arguments.length == 1) return irAssignable(project,a.arguments[0],to,depth+1);
   if (b.kind == "weak" && a.kind == "rc") return a.arguments.length == 1 && b.arguments.length == 1 && a.arguments[0] == b.arguments[0];
+  if (["rc","constRc"].includes(a.kind) && ["rc","constRc"].includes(b.kind) && a.arguments.length == 1 && b.arguments.length == 1 && a.arguments[0] != b.arguments[0]) {
+    if (a.kind == "constRc" && b.kind == "rc") return false;
+    // El mismo objeto visto como interfaz, y de vuelta como su clase tras instanceof.
+    const source = project.typeDefinitions[a.arguments[0]]; const target = project.typeDefinitions[b.arguments[0]];
+    return target.variants.includes(a.arguments[0]) || source.variants.includes(b.arguments[0]) || (["interface","intersection"].includes(source.kind) && ["interface","intersection"].includes(target.kind) && irAssignable(project,a.arguments[0],b.arguments[0],depth+1));
+  }
   if (b.kind == "constRc") return a.kind == "rc" && a.arguments.length == 1 && b.arguments.length == 1 && a.arguments[0] == b.arguments[0];
   if (a.kind == "enum" && a.arguments.length == 1) return irAssignable(project,a.arguments[0],to,depth+1);
   // Un literal de tipo se ensancha a su primitivo; dos literales solo son
@@ -137,7 +143,7 @@ export function verifyShapeInstruction(project: constRef<IrProject>, f: constRef
   }
   if (i.op == "property") {
     if (i.operands.length != 1 || i.operands[0] < 0 || i.operands[0] >= f.values.length || (i.result) < 0) return "Receptor de propiedad inválido";
-    let input: number = f.values[i.operands[0]]; while (["ref","constRef","readonly"].includes(project.typeDefinitions[input].kind) && project.typeDefinitions[input].arguments.length == 1) input = project.typeDefinitions[input].arguments[0]; const container = project.typeDefinitions[input];
+    let input: number = f.values[i.operands[0]]; while (["ref","constRef","readonly","rc","constRc"].includes(project.typeDefinitions[input].kind) && project.typeDefinitions[input].arguments.length == 1) input = project.typeDefinitions[input].arguments[0]; const container = project.typeDefinitions[input];
     if (["length","size"].includes(i.text) && project.types[i.typeId] == "number" && (["array","fixedArray","tuple","Map","Set"].includes(container.kind) || project.types[input] == "string")) return "";
     if (i.text == "kind" && project.types[i.typeId] == "string" && ["Result","Optional"].includes(container.kind)) return "";
     if (i.text == "ok" && project.types[i.typeId] == "boolean" && container.kind == "Result") return "";
