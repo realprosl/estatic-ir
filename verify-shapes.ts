@@ -6,6 +6,7 @@ export function irAssignable(project: constRef<IrProject>, from: number, to: num
   // #236: a never solo se llega en código inalcanzable (lo comprobó el checker).
   if (project.types[to] == "never" || project.types[from] == "never") return true;
   const a = project.typeDefinitions[from]; const b = project.typeDefinitions[to];
+  if (project.refObjects) { const known: number = refAssignable(project,from,to,depth); if (known >= 0) return known == 1; }
   // Borrow widening preserves the exact pointee; it must never erase constness.
   if (["ref","constRef"].includes(b.kind)) return a.kind == "ref" && b.kind == "constRef" && a.arguments.length == 1 && b.arguments.length == 1 && a.arguments[0] == b.arguments[0];
   if (numericType(project.types[from]) && numericType(project.types[to])) return true;
@@ -55,6 +56,22 @@ export function irAssignable(project: constRef<IrProject>, from: number, to: num
     } return true;
   }
   return false;
+}
+// --ref-objects: 1 si vale, 0 si no, -1 si lo decide la regla de siempre.
+const objectKinds: string[] = ["record","interface","intersection","variant"];
+function refAssignable(project: constRef<IrProject>, from: number, to: number, depth: number): number {
+  const a = project.typeDefinitions[from]; const b = project.typeDefinitions[to]; const heldA: boolean = ["rc","constRc"].includes(a.kind); const heldB: boolean = ["rc","constRc"].includes(b.kind);
+  if (heldA && heldB) {
+    // El checker ya comprobó que un objeto encaja en el otro tipo; mirarlo aquí no acabaría en los recursivos.
+    if (objectKinds.includes(project.typeDefinitions[a.arguments[0]].kind) && objectKinds.includes(project.typeDefinitions[b.arguments[0]].kind)) return 1;
+    return irAssignable(project,a.arguments[0],b.arguments[0],depth+1) ? 1 : 0;
+  }
+  if (["sum","Optional","weak","ref","constRef"].includes(heldA ? b.kind : a.kind) || (!heldA && ["sum","Optional","ref","constRef"].includes(b.kind))) return -1;
+  if (heldA) return irAssignable(project,a.arguments[0],to,depth+1) ? 1 : 0;
+  if (heldB) return irAssignable(project,from,b.arguments[0],depth+1) ? 1 : 0;
+  if (a.kind == "record" && b.kind == "record" && a.symbolId == b.symbolId) return 1;
+  if (a.kind == b.kind && ["Map","Set","Promise","Generator","AsyncGenerator"].includes(a.kind) && a.arguments.length == b.arguments.length) { for (let at: number = 0; at < a.arguments.length; at = at+1) if (!irAssignable(project,a.arguments[at],b.arguments[at],depth+1)) return 0; return 1; }
+  return -1;
 }
 export function irConstantIndex(f: constRef<IrFunction>, value: number): number {
   // Por índice: for-of copiaría cada instrucción (operandos, efectos...).
