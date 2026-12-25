@@ -10,6 +10,7 @@ import { irNumericWidth, irNumericKind, irNumericSigned } from "./type-traits";
 import { finishBorrows } from "./borrows";
 import { preserveContracts } from "./contracts";
 import { verifyIr } from "./verify";
+import { irAssignable } from "./verify-shapes";
 import { inferIntegers } from "./integers";
 import { directCalls } from "./direct-calls";
 import { moveLastUses } from "./last-use";
@@ -216,6 +217,7 @@ export class IrLowering {
     for (let at: number = this.overrideNodes.length-1; at >= 0; at = at-1) if (this.overrideNodes[at] == id) return this.overridePlaces[at];
     if (this.chainCall(id)) return this.chainedPlace(id);
     const n = this.node(id);
+    if (n.kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "value!") return this.requiredPlace(id);
     if (n.kind == NodeKind.IdentifierExpression) {
       let p: number = this.place(this.reference(id),id); if (p < 0) return p;
       const actual: number = this.result.functions[this.currentFunction].places[p].typeId; const expected: number = this.typeId(this.checked.files[this.module].types[id],id);
@@ -391,6 +393,7 @@ export class IrLowering {
       const bound: number = this.reference(id);
       if (!(bound >= 0 && ["FunctionDeclaration","ClassDeclaration","UnionDeclaration","EnumDeclaration","builtin","builtin-type"].includes(this.binding.symbols[bound].kind))) return this.rootPlace(id);
     }
+    if (n.kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "value!") return this.requiredPlace(id);
     const value: number = this.expression(id); const p: number = this.local(-1,this.valueType(value),false,id); this.emit("store",-1,[value],p,-1,"",id); this.track(p); return p;
   }
   projection(base: number, kind: string, typeId: number, index: number, field: number, id: number): number {
@@ -834,12 +837,15 @@ export class IrLowering {
       const sent: string = this.checked.files[this.module].types[id];
       return this.emit("yield",this.typeId(sent == "" || sent == "void" ? "void" : sent,id),[this.convert(this.readValue(this.expression(bindingChild(n,EdgeRole.Operand)),id),element,id)],-1,-1,"",id);
     }
+    if (kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "void") { this.expression(bindingChild(n,EdgeRole.Operand)); return -1; }
+    if (kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "value!") { const p: number = this.requiredPlace(id); if (p < 0) return -1; const stored: number = this.result.functions[this.currentFunction].places[p].typeId; return this.convert(this.emit(this.result.typeDefinitions[stored].resource ? "move" : "load",stored,[],p,-1,"",id),typeId,id); }
+    if (kind == NodeKind.UnaryExpression && n.get(AttributeKind.Operator) == "!") return this.emit("unary",typeId,[this.truth(bindingChild(n,EdgeRole.Operand))],-1,-1,"!",id);
     if (kind == NodeKind.UnaryExpression) return this.emit("unary",typeId,[this.readValue(this.expression(bindingChild(n,EdgeRole.Operand)),id)],-1,-1,n.get(AttributeKind.Operator),id);
     if (kind == NodeKind.UpdateExpression) return this.update(id,typeId);
     if (kind == NodeKind.TernaryExpression) return this.conditional(id,bindingChild(n,EdgeRole.Condition),bindingChild(n,EdgeRole.ThenBranch),bindingChild(n,EdgeRole.ElseBranch),typeId,"");
     if (kind == NodeKind.BinaryExpression) {
       const op: string = n.get(AttributeKind.Operator); const left: number = bindingChild(n,EdgeRole.Left); const right: number = bindingChild(n,EdgeRole.Right);
-      if (op == "&&" || op == "||") return this.conditional(id,left,right,-1,typeId,op);
+      if (op == "&&" || op == "||") return this.logical(id,left,right,typeId,op);
       if (op == "??") return this.coalesce(id,left,right,typeId);
       if (op == "in") return this.runtime("Map.has",typeId,[this.mapReceiver(right,id),this.expression(left)],id,["runtime"]);
       // x == undefined / x != undefined sobre un T | undefined (Optional<T>).
@@ -868,6 +874,7 @@ export class IrLowering {
       const p: number = this.assignmentPlace(id); if (p < 0) return -1;
       return this.result.typeDefinitions[typeId].kind == "ref" ? this.emit("borrow",typeId,[],p,-1,"ref",id) : this.emit("load",typeId,[],p,-1,"",id);
     }
+    if (kind == NodeKind.CallExpression && n.get(AttributeKind.Callee) == "" && n.get(AttributeKind.Optional) == "true" && genericBase(memoryValue(this.resolved(this.checked.files[this.module].types[bindingChild(n,EdgeRole.Expression)]))) == "Optional") return this.optionalCallee(id,typeId);
     if (kind == NodeKind.CallExpression && n.get(AttributeKind.Callee) == "") return this.call(id,typeId,-1,this.readValue(this.expression(bindingChild(n,EdgeRole.Expression)),id));
     if (kind == NodeKind.CallExpression) return this.call(id,typeId);
     this.fail(id,"Operación sin contrato de lowering: "+nodeKindName(kind)); return -1;
@@ -976,9 +983,107 @@ export class IrLowering {
     const n = this.node(id); if (n.kind != NodeKind.TernaryExpression || this.result.typeDefinitions[typeId].kind == "constRef" || memoryMode(this.checked.files[this.module].types[id]) != "constRef") return this.expression(id);
     return this.conditional(id,bindingChild(n,EdgeRole.Condition),bindingChild(n,EdgeRole.ThenBranch),bindingChild(n,EdgeRole.ElseBranch),typeId,"");
   }
+  // El valor de una condición: true o false según las reglas de JavaScript.
+  truth(id: number): number {
+    if (memoryValue(this.resolved(this.checked.files[this.module].types[id])) == "boolean") return this.readValue(this.expression(id),id);
+    const p: number = this.materialize(id); return p < 0 ? -1 : this.truthyPlace(p,id);
+  }
+  // Tipos cuyos valores nunca son falsos: objetos, arrays, funciones…
+  alwaysTrue(typeId: number): boolean {
+    const shape = this.result.typeDefinitions[typeId]; if (["ref","constRef","readonly"].includes(shape.kind)) return this.alwaysTrue(shape.arguments[0]);
+    if (shape.kind == "sum") { for (const part of shape.arguments) if (!this.alwaysTrue(part)) return false; return true; }
+    return !["scalar","literal","enum","Optional"].includes(shape.kind) || this.result.types[typeId] == "symbol";
+  }
+  truthyPlace(p: number, id: number): number {
+    const answer: number = this.typeId("boolean",id); const typeId: number = this.result.functions[this.currentFunction].places[p].typeId; const shape = this.result.typeDefinitions[typeId]; const text: string = this.result.types[typeId];
+    if (["ref","constRef","readonly"].includes(shape.kind)) return this.truthyPlace(this.projection(p,"deref",shape.arguments[0],-1,-1,id),id);
+    if (this.alwaysTrue(typeId)) return this.emit("constant",answer,[],-1,-1,"true",id);
+    if (shape.kind == "Optional") {
+      const present: number = this.optionalPresent(p,id); if (this.alwaysTrue(shape.arguments[0])) return present;
+      const result: number = this.local(-1,answer,false,id); const yes: number = this.newBlock(id); const no: number = this.newBlock(id); const join: number = this.newBlock(id); this.terminate("branch",present,[yes,no],id);
+      this.block = yes; this.emit("store",-1,[this.truthyPlace(this.projection(p,"checkedView",shape.arguments[0],-1,-1,id),id)],result,-1,"",id); this.terminate("jump",-1,[join],id);
+      this.block = no; this.emit("store",-1,[this.emit("constant",answer,[],-1,-1,"false",id)],result,-1,"",id); this.terminate("jump",-1,[join],id);
+      this.block = join; return this.emit("load",answer,[],result,-1,"",id);
+    }
+    if (shape.kind == "sum") {
+      const result: number = this.local(-1,answer,false,id); const join: number = this.newBlock(id);
+      for (let at: number = 0; at < shape.arguments.length; at = at+1) {
+        let next: number = -1; if (at < shape.arguments.length - 1) { const yes: number = this.newBlock(id); next = this.newBlock(id); this.terminate("branch",this.typeTest(p,shape.arguments[at],id),[yes,next],id); this.block = yes; }
+        this.emit("store",-1,[this.truthyPlace(this.projection(p,"checkedView",shape.arguments[at],-1,-1,id),id)],result,-1,"",id); this.terminate("jump",-1,[join],id); if (next >= 0) this.block = next;
+      }
+      this.block = join; return this.emit("load",answer,[],result,-1,"",id);
+    }
+    if (text == "string" || (shape.kind == "literal" && this.result.types[shape.discriminatorType] == "string")) {
+      const plain: number = this.typeId("string",id); const count: number = this.typeId("number",id); let size: number = -1;
+      if (text == "string") size = this.emit("property",count,[this.emit("borrow",this.typeId("constRef<string>",id),[],p,-1,"constRef",id)],-1,-1,"length",id);
+      else size = this.emit("property",count,[this.convert(this.emit("load",typeId,[],p,-1,"",id),plain,id)],-1,-1,"length",id);
+      return this.emit("binary",answer,[size,this.emit("constant",count,[],-1,-1,"0",id)],-1,-1,"!=",id);
+    }
+    let value: number = this.emit("load",typeId,[],p,-1,"",id); let plain: number = typeId;
+    if (shape.kind == "enum") plain = shape.arguments[0]; if (shape.kind == "literal") plain = shape.discriminatorType;
+    if (plain != typeId) { value = this.convert(value,plain,id); const copy: number = this.local(-1,plain,false,id); this.emit("store",-1,[value],copy,-1,"",id); return this.truthyPlace(copy,id); }
+    if (text == "boolean") return value;
+    const zero: number = this.emit("constant",typeId,[],-1,-1,"0",id);
+    if (irNumericKind(text) != "float") return this.emit("binary",answer,[value,zero],-1,-1,"!=",id);
+    // NaN tampoco cuenta: no es mayor ni menor que cero.
+    return this.emit("binary",answer,[this.emit("binary",answer,[value,zero],-1,-1,">",id),this.emit("binary",answer,[value,zero],-1,-1,"<",id)],-1,-1,"!=",id);
+  }
+  // a && b y a || b como valor: el operando que decide, no un boolean.
+  logical(id: number, left: number, right: number, typeId: number, op: string): number {
+    if (this.result.types[typeId] == "boolean") {
+      const result: number = this.local(-1,typeId,false,id); const more: number = this.newBlock(id); const join: number = this.newBlock(id);
+      const first: number = this.truth(left); this.emit("store",-1,[first],result,-1,"",id); this.terminate("branch",first,op == "&&" ? [more,join] : [join,more],id);
+      this.block = more; this.emit("store",-1,[this.truth(right)],result,-1,"",id); if (this.open()) this.terminate("jump",-1,[join],id);
+      this.block = join; this.track(result); return this.emit("load",typeId,[],result,-1,"",id);
+    }
+    const input: number = this.materialize(left); const inputType: number = this.result.functions[this.currentFunction].places[input].typeId;
+    const result: number = this.result.types[typeId] == "void" ? -1 : this.local(-1,typeId,false,id); if (result >= 0) this.track(result);
+    const more: number = this.newBlock(id); const done: number = this.newBlock(id); const join: number = this.newBlock(id);
+    this.terminate("branch",this.truthyPlace(input,id),op == "&&" ? [more,done] : [done,more],id);
+    this.block = more; const value: number = this.branchValue(right,typeId); if (this.open()) { if (result >= 0) this.emit("store",-1,[this.convert(value,typeId,id)],result,-1,"",id); this.terminate("jump",-1,[join],id); }
+    this.block = done; if (result >= 0) this.keepOperand(input,inputType,typeId,result,id); if (this.open()) this.terminate("jump",-1,[join],id);
+    this.block = join; return result < 0 ? -1 : this.emit("load",typeId,[],result,-1,"",id);
+  }
+  // Guarda en `result` el operando de la izquierda, con el tipo del conjunto.
+  keepOperand(p: number, from: number, to: number, result: number, id: number): void {
+    const shape = this.result.typeDefinitions[from]; const target = this.result.typeDefinitions[to];
+    if (from == to) { this.emit("store",-1,[this.emit("load",from,[],p,-1,"",id)],result,-1,"",id); return; }
+    if (["ref","constRef","readonly"].includes(shape.kind)) { this.keepOperand(this.projection(p,"deref",shape.arguments[0],-1,-1,id),shape.arguments[0],to,result,id); return; }
+    if (shape.kind == "Optional") {
+      const inner: number = shape.arguments[0]; const present: number = this.optionalPresent(p,id); const yes: number = this.newBlock(id); const no: number = this.newBlock(id); const join: number = this.newBlock(id);
+      this.terminate("branch",present,[yes,no],id);
+      this.block = yes; this.keepOperand(this.projection(p,"checkedView",inner,-1,-1,id),inner,to,result,id); if (this.open()) this.terminate("jump",-1,[join],id);
+      this.block = no; if (target.kind == "Optional") { this.emit("store",-1,[this.emit("none",to,[],-1,-1,"",id)],result,-1,"",id); this.terminate("jump",-1,[join],id); } else this.terminate("trap",-1,[],id);
+      this.block = join; return;
+    }
+    const wanted: number = target.kind == "Optional" ? target.arguments[0] : to; const wide = this.result.typeDefinitions[wanted];
+    // Un objeto nunca es falso: esa rama no se alcanza y su tipo no está en el resultado.
+    if (shape.kind != "sum" && from != wanted && !(wide.kind == "sum" && wide.arguments.includes(from)) && !["scalar","literal","enum"].includes(shape.kind)) { this.terminate("trap",-1,[],id); return; }
+    if (["scalar","literal","enum"].includes(shape.kind) && !irAssignable(this.result,from,wanted,0)) { this.terminate("trap",-1,[],id); return; }
+    if (shape.kind == "sum" && wide.kind != "sum") {
+      const join: number = this.newBlock(id);
+      for (const part of shape.arguments) {
+        const yes: number = this.newBlock(id); const next: number = this.newBlock(id); this.terminate("branch",this.typeTest(p,part,id),[yes,next],id);
+        this.block = yes; this.keepOperand(this.projection(p,"checkedView",part,-1,-1,id),part,to,result,id); if (this.open()) this.terminate("jump",-1,[join],id); this.block = next;
+      }
+      this.terminate("trap",-1,[],id); this.block = join; return;
+    }
+    this.emit("store",-1,[this.convert(this.convert(this.emit("load",from,[],p,-1,"",id),wanted,id),to,id)],result,-1,"",id);
+  }
+  // valor!: el place de lo que hay dentro, tras comprobar que está.
+  requiredPlace(id: number): number {
+    const p: number = this.materialize(bindingChild(this.node(id),EdgeRole.Operand)); if (p < 0) return p; let place: number = p;
+    let shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId];
+    if (["ref","constRef","readonly"].includes(shape.kind)) { place = this.projection(place,"deref",shape.arguments[0],-1,-1,id); shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId]; }
+    if (shape.kind != "Optional") return p;
+    const source = this.source(id); const view: number = this.emit("borrow",this.typeId("constRef<"+this.result.types[this.result.functions[this.currentFunction].places[place].typeId]+">",id),[],place,-1,"constRef",id);
+    const present: number = this.emit("isPresent",this.typeId("boolean",id),[view],-1,-1,"No hay valor: '!' sobre undefined en " + source.file.slice(source.file.lastIndexOf("/")+1,source.file.length) + ":" + numberToString(this.node(id).start.line),id);
+    const yes: number = this.newBlock(id); const no: number = this.newBlock(id); this.terminate("branch",present,[yes,no],id); this.block = no; this.terminate("trap",-1,[],id); this.block = yes;
+    return this.projection(place,"checkedView",shape.arguments[0],-1,-1,id);
+  }
   conditional(id: number, condition: number, yes: number, no: number, typeId: number, logical: string): number {
     if (logical == "" && this.result.typeDefinitions[typeId].kind == "constRef") return this.borrowedConditional(id,condition,yes,no,typeId);
-    const value: number = this.expression(condition);
+    const value: number = this.truth(condition);
     // Void branches have effects but no value to store at the join.
     const p: number = this.result.types[typeId] == "void" ? -1 : this.local(-1,typeId,false,id);
     const a: number = this.newBlock(id); const b: number = this.newBlock(id); const join: number = this.newBlock(id);
@@ -1089,7 +1194,10 @@ export class IrLowering {
     if (indirect >= 0) callable = indirect;
     else if (selected >= 0) callee = this.ensureFunction(owner,selected,escape ? "("+functionParams(signature).join(",")+")=>string" : signature,receiver >= 0 ? this.result.types[this.result.functions[this.currentFunction].places[receiver].typeId] : "");
     else if (symbol >= 0 && this.binding.symbols[symbol].module >= 0) {
-      const p: number = this.place(symbol,id); callable = this.emit("load",this.typeId(this.checked.symbolTypes[symbol],id),[],p,-1,"",id);
+      const wanted: number = this.typeId(signature,id); let p: number = this.place(symbol,id); const stored: number = this.result.functions[this.currentFunction].places[p].typeId;
+      if (["ref","constRef"].includes(this.result.typeDefinitions[stored].kind) && this.result.typeDefinitions[this.result.typeDefinitions[stored].arguments[0]].kind == "Optional") p = this.projection(p,"deref",this.result.typeDefinitions[stored].arguments[0],-1,-1,id);
+      // Un callback opcional ya comprobado se llama por lo que contiene.
+      p = this.presentView(p,wanted,id); callable = this.emit("load",this.result.functions[this.currentFunction].places[p].typeId,[],p,-1,"",id);
     } else if (symbol >= 0 && ["print","write","printError","writeError"].includes(this.binding.symbols[symbol].name)) intrinsic = this.binding.symbols[symbol].name;
     else if (symbol >= 0) {
       const name: string = this.binding.symbols[symbol].name; let values: number[] = [];
@@ -1334,6 +1442,10 @@ export class IrLowering {
     if (inner == expected || !["union","sum"].includes(this.result.typeDefinitions[inner].kind)) return p;
     const present: number = this.projection(p,"checkedView",inner,-1,-1,id); return this.result.typeDefinitions[inner].kind == "union" || this.result.typeDefinitions[inner].arguments.includes(expected) ? this.projection(present,"checkedView",expected,-1,-1,id) : present;
   }
+  // Lo que hay en un T | undefined ya comprobado, o en la alternativa ya conocida de una unión.
+  presentView(p: number, expected: number, id: number): number {
+    if (p < 0) return p; return this.narrowedOptional(this.result.functions[this.currentFunction].places[p].typeId,expected) ? this.projection(p,"checkedView",expected,-1,-1,id) : this.optionalUnionView(p,expected,id);
+  }
   narrowedOptional(actual: number, expected: number): boolean {
     if (actual == expected || actual < 0 || expected < 0) return false;
     const shape = this.result.typeDefinitions[actual]; return shape.kind == "Optional" && shape.arguments.length == 1 && shape.arguments[0] == expected;
@@ -1363,6 +1475,18 @@ export class IrLowering {
   accessedType(id: number): string {
     const whole: string = this.resolved(this.checked.files[this.module].types[id]); const own: string = this.resolved(functionReturn(this.checked.files[this.module].signatures[id]));
     return own == whole ? whole : genericArguments(whole)[0];
+  }
+  // f?.(x): si f está, la llama; si no, undefined, sin evaluar los argumentos.
+  optionalCallee(id: number, typeId: number): number {
+    let p: number = this.materialize(bindingChild(this.node(id),EdgeRole.Expression)); if (p < 0) return -1;
+    let shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId];
+    if (["ref","constRef","readonly"].includes(shape.kind)) { p = this.projection(p,"deref",shape.arguments[0],-1,-1,id); shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[p].typeId]; }
+    const returnsVoid: boolean = this.result.types[typeId] == "void"; const result: number = returnsVoid ? -1 : this.local(-1,typeId,false,id); if (result >= 0) this.track(result);
+    const yes: number = this.newBlock(id); const no: number = this.newBlock(id); const join: number = this.newBlock(id); this.terminate("branch",this.optionalPresent(p,id),[yes,no],id);
+    this.block = yes; const callable: number = this.emit("load",shape.arguments[0],[],this.projection(p,"checkedView",shape.arguments[0],-1,-1,id),-1,"",id);
+    const value: number = this.call(id,returnsVoid ? typeId : this.typeId(this.accessedType(id),id),-1,callable); if (result >= 0) this.emit("store",-1,[this.convert(value,typeId,id)],result,-1,"",id); if (this.open()) this.terminate("jump",-1,[join],id);
+    this.block = no; if (result >= 0) this.emit("store",-1,[this.emit("none",typeId,[],-1,-1,"",id)],result,-1,"",id); this.terminate("jump",-1,[join],id);
+    this.block = join; return returnsVoid ? -1 : this.emit(this.result.typeDefinitions[typeId].resource ? "move" : "load",typeId,[],result,-1,"",id);
   }
   optionalAccess(id: number, typeId: number): number {
     const n = this.node(id); const object: number = bindingChild(n,EdgeRole.Object);
@@ -1466,7 +1590,7 @@ export class IrLowering {
         for (let field: number = 0; field < shape.names.length; field = field+1) if (shape.names[field] == this.binding.symbols[member].name) p = this.projection(base,"field",shape.fields[field],-1,field,id);
       }
       if (p < 0) { this.fail(id,"Campo callable sin place"); return -1; }
-      const callable: number = this.emit("load",this.typeId(signature,id),[],p,-1,"",id);
+      p = this.presentView(p,this.typeId(signature,id),id); const callable: number = this.emit("load",this.typeId(signature,id),[],p,-1,"",id);
       return this.call(id,typeId,-1,callable);
     }
     const resolvedReceiver: string = memoryValue(this.resolved(this.checked.files[this.module].receivers[id]));
@@ -1538,6 +1662,8 @@ export class IrLowering {
       return this.emit("constant",typeId,[],-1,-1,value.get(AttributeKind.LiteralType) == "string" ? value.get(AttributeKind.Value) : value.get(AttributeKind.Raw) != "" ? value.get(AttributeKind.Raw) : value.get(AttributeKind.Value),id);
     }
     if (symbol >= 0 && this.globalSymbols.includes(symbol)) return this.emit("load",typeId,[],this.place(symbol,id),-1,"",id);
+    // Una función de otro módulo (m.f) como valor.
+    if (symbol >= 0 && this.binding.symbols[symbol].kind == "FunctionDeclaration") { const item = this.binding.symbols[symbol]; const selected: number = this.checked.files[this.module].selected[id]; return this.closureValue(item.module,selected >= 0 ? selected : item.node,this.result.types[typeId],id); }
     const name: string = n.get(AttributeKind.Member); const receiver: string = this.resolved(this.checked.files[this.module].receivers[id]);
     if (receiver == "ChildProcess" && ["stdin","stdout","stderr"].includes(name)) return this.runtime("ChildProcess."+name,typeId,[this.expression(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
     if (receiver == "Request" && ["method","path","rawQuery","body"].includes(name)) return this.runtime("Request.property."+name,typeId,[this.expression(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
@@ -1678,7 +1804,7 @@ export class IrLowering {
       const converted: number = this.convert(value,this.result.functions[this.currentFunction].bodyReturns,id); this.cleanup(0,id); this.terminate("return",converted,[],id); return;
     }
     if (kind == NodeKind.IfStatement) {
-      const value: number = this.expression(bindingChild(n,EdgeRole.Condition));
+      const value: number = this.truth(bindingChild(n,EdgeRole.Condition));
       const yes: number = this.newBlock(id); const no: number = this.newBlock(id); const join: number = this.newBlock(id);
       this.terminate("branch",value,[yes,no],id);
       this.block = yes; this.statement(bindingChild(n,EdgeRole.ThenBranch)); const yesOpen: boolean = this.open(); if (yesOpen) this.terminate("jump",-1,[join],id);
@@ -1691,7 +1817,7 @@ export class IrLowering {
       const test: number = this.newBlock(id); const body: number = this.newBlock(id); const increment: number = this.newBlock(id); const end: number = this.newBlock(id);
       this.terminate("jump",-1,[test],id); this.block = test;
       const condition: number = bindingChild(n,EdgeRole.Condition);
-      if (condition >= 0) this.terminate("branch",this.expression(condition),[body,end],id); else this.terminate("jump",-1,[body],id);
+      if (condition >= 0) this.terminate("branch",this.truth(condition),[body,end],id); else this.terminate("jump",-1,[body],id);
       this.breakTargets.push(end); this.continueTargets.push(increment); this.breakDepths.push(this.cleanupScopes.length); this.continueDepths.push(this.cleanupScopes.length); this.block = body; this.statement(bindingChild(n,EdgeRole.Body));
       if (this.open()) this.terminate("jump",-1,[increment],id);
       this.block = increment; this.expression(bindingChild(n,EdgeRole.Increment)); this.terminate("jump",-1,[test],id);
