@@ -1978,6 +1978,10 @@ export class IrLowering {
     if (kind == NodeKind.ReturnStatement) {
       // #236: return f() con f de tipo never: la llamada no vuelve, así que no hay valor que devolver.
       if (bindingChild(n,EdgeRole.Value) >= 0 && this.checked.files[this.module].types[bindingChild(n,EdgeRole.Value)] == "never") { this.expression(bindingChild(n,EdgeRole.Value)); this.terminate("unreachable",-1,[],id); return; }
+      // return; en una función que devuelve T | undefined, y return undefined; en una que devuelve void.
+      const kept: number = this.result.functions[this.currentFunction].bodyReturns;
+      if (bindingChild(n,EdgeRole.Value) < 0 && this.result.typeDefinitions[kept].kind == "Optional") { this.leaveReturn(this.emit("none",kept,[],-1,-1,"",id),id); return; }
+      if (this.isUndefined(bindingChild(n,EdgeRole.Value)) && this.result.types[kept] == "void") { this.leaveReturn(-1,id); return; }
       const value: number = this.expression(bindingChild(n,EdgeRole.Value));
       const converted: number = this.convert(value,this.result.functions[this.currentFunction].bodyReturns,id); this.leaveReturn(converted,id); return;
     }
@@ -2243,6 +2247,7 @@ export class IrLowering {
       } else this.statement(id);
       if (this.open()) {
         if (this.result.types[this.result.functions[f].bodyReturns] == "void" && !this.neverFunctions.includes(f)) { this.cleanup(0,id); this.terminate("return",-1,[],id); }
+        else if (this.result.typeDefinitions[this.result.functions[f].bodyReturns].kind == "Optional") { const absent: number = this.emit("none",this.result.functions[f].bodyReturns,[],-1,-1,"",id); this.cleanup(0,id); this.terminate("return",absent,[],id); }
         else this.terminate("unreachable",-1,[],id);
       }
       let changed: boolean = true;
