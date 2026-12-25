@@ -82,7 +82,7 @@ export function verifyShapeInstruction(project: constRef<IrProject>, f: constRef
   const shape = project.typeDefinitions[i.typeId];
   if (i.op == "some" || i.op == "result") {
     if ((i.result) < 0 || i.operands.length != 1 || i.operands[0] < 0 || i.operands[0] >= f.values.length || shape.kind != (i.op == "some" ? "Optional" : "Result")) return "Contenedor constante incompatible";
-    if (i.op == "result" && i.text == "Err") return project.types[f.values[i.operands[0]]] == "string" ? "" : "Error de Result inválido";
+    if (i.op == "result" && i.text == "Err") return (shape.arguments.length == 2 ? f.values[i.operands[0]] == shape.arguments[1] : project.types[f.values[i.operands[0]]] == "string") ? "" : "Error de Result inválido";
     return irAssignable(project,f.values[i.operands[0]],shape.arguments[0],0) ? "" : "Payload de contenedor incompatible";
   }
   if (i.op == "iterator") {

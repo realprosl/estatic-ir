@@ -30,11 +30,20 @@ export class IrInstruction {
     this.op = op; this.result = result; this.typeId = typeId; this.operands = []; this.place = -1; this.callee = -1; this.text = ""; this.source = source;
   }
 }
+// Región try (#533): bloques protegidos. Se entra solo por `entry`; si algo lanza dentro, la
+// ejecución sigue en `handler`, que es de la región de fuera (parent, o -1).
+export class IrTry {
+  parent: number; entry: number; handler: number;
+  constructor(parent: number, entry: number, handler: number) { this.parent = parent; this.entry = entry; this.handler = handler; }
+}
 export class IrBlock {
+  // Región try a la que pertenece, o -1.
+  region: number;
   instructions: rc<IrInstruction>[]; terminator: string; value: number; targets: number[]; source: rc<IrSource>;
-  constructor(source: rc<IrSource>) { this.instructions = []; this.terminator = ""; this.value = -1; this.targets = []; this.source = source; }
+  constructor(source: rc<IrSource>) { this.region = -1; this.instructions = []; this.terminator = ""; this.value = -1; this.targets = []; this.source = source; }
 }
 export class IrFunction {
+  tries: IrTry[];
   effectContracts: number[];
   frameValues: number[]; framePlaces: number[];
   leases: IrLease[];
@@ -45,7 +54,7 @@ export class IrFunction {
   generator: boolean;
   name: string; symbolId: string; returns: number; parameterTypes: number[]; places: rc<IrPlace>[]; values: number[]; blocks: rc<IrBlock>[]; source: rc<IrSource>;
   constructor(name: string, symbolId: string, returns: number, source: rc<IrSource>) {
-    this.effectContracts = []; this.frameValues = []; this.framePlaces = []; this.leases = []; this.receiverType = -1; this.signature = ""; this.substitutionFrom = []; this.substitutionTo = []; this.captureSymbols = []; this.captureTypes = []; this.captureModes = []; this.asynchronous = false; this.generator = false; this.bodyReturns = returns;
+    this.tries = []; this.effectContracts = []; this.frameValues = []; this.framePlaces = []; this.leases = []; this.receiverType = -1; this.signature = ""; this.substitutionFrom = []; this.substitutionTo = []; this.captureSymbols = []; this.captureTypes = []; this.captureModes = []; this.asynchronous = false; this.generator = false; this.bodyReturns = returns;
     this.name = name; this.symbolId = symbolId; this.returns = returns; this.parameterTypes = []; this.places = []; this.values = []; this.blocks = []; this.source = source;
   }
 }
@@ -91,6 +100,16 @@ export class IrType {
 export class IrRuntimeContract {
   name: string; parameters: number[]; returns: number; effects: string[]; capability: string;
   constructor(name: string, parameters: number[], returns: number, effects: string[], capability: string) { this.name = name; this.parameters = parameters; this.returns = returns; this.effects = effects; this.capability = capability; }
+}
+// Un try mientras se baja su cuerpo: su región, lo que hay que limpiar si algo lanza y, si
+// tiene finally, los bloques por los que pasa cada salida (return, break, continue).
+export class IrTryFrame {
+  region: number; outer: number; handler: number; finalizer: boolean; depth: number; places: number[];
+  breaks: number; continues: number; returnExit: number; breakExit: number; continueExit: number; returned: number;
+  constructor(region: number, outer: number, handler: number, finalizer: boolean, depth: number, breaks: number, continues: number) {
+    this.region = region; this.outer = outer; this.handler = handler; this.finalizer = finalizer; this.depth = depth; this.places = [];
+    this.breaks = breaks; this.continues = continues; this.returnExit = -1; this.breakExit = -1; this.continueExit = -1; this.returned = -1;
+  }
 }
 export class IrCleanupScope {
   places: number[];
