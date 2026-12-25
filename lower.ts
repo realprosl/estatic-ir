@@ -903,6 +903,10 @@ export class IrLowering {
     if (kind == NodeKind.ArrayLiteralExpression || kind == NodeKind.ObjectLiteralExpression) return this.shapeConstruct(id,typeId);
     if (kind == NodeKind.AwaitExpression) return this.awaitValue(id,bindingChild(n,EdgeRole.Operand),typeId);
     if ((kind == NodeKind.MemberExpression || kind == NodeKind.MemberCallExpression) && n.get(AttributeKind.Optional) == "true" && !this.optionalActive.includes(id)) return this.optionalAccess(id,typeId);
+    if (kind == NodeKind.NewExpression && this.result.typeDefinitions[typeId].kind == "Promise") {
+      const executor: number = this.childOf(id,EdgeRole.Args); const wanted: string = functionParams(this.resolved(this.checked.files[this.module].signatures[id]))[0];
+      return this.runtime("!Promise.new",typeId,[this.convert(this.argumentValue(executor,wanted),this.typeId(wanted,executor),executor)],id,["runtime","opaque"]);
+    }
     if (kind == NodeKind.NewExpression) return this.classConstruct(id,typeId);
     if (kind == NodeKind.MemberCallExpression && this.chainCall(id)) { const p: number = this.chainedPlace(id); return p < 0 ? -1 : this.emit("load",this.result.functions[this.currentFunction].places[p].typeId,[],p,-1,"",id); }
     if (kind == NodeKind.MemberCallExpression) return this.methodCall(id,typeId);
@@ -2168,7 +2172,10 @@ export class IrLowering {
           }
         }
         const body: number = this.childOf(id,EdgeRole.Body);
-        if (body >= 0 && this.kindOf(body) != NodeKind.BlockStatement) { const value: number = this.expression(body); if (value < 0 && this.checked.files[this.module].types[body] == "never") this.terminate("unreachable",-1,[],id); else { const returned: number = this.convert(value,this.result.functions[f].bodyReturns,id); this.cleanup(0,id); this.terminate("return",returned,[],id); } }
+        if (body >= 0 && this.kindOf(body) != NodeKind.BlockStatement) { const value: number = this.expression(body); if (value < 0 && this.checked.files[this.module].types[body] == "never") this.terminate("unreachable",-1,[],id); else if (value >= 0 && this.result.types[this.result.functions[f].bodyReturns] == "void") {
+          // (x) => xs.push(x) como () => void: el valor se descarta.
+          if (this.result.typeDefinitions[this.valueType(value)].resource) this.emit("dropValue",-1,[value],-1,-1,"",id); this.cleanup(0,id); this.terminate("return",-1,[],id);
+        } else { const returned: number = this.convert(value,this.result.functions[f].bodyReturns,id); this.cleanup(0,id); this.terminate("return",returned,[],id); } }
         else if (body >= 0) this.statement(body);
         else if (this.kindOf(id) == NodeKind.FunctionDeclaration) {
           let native: boolean = false;
