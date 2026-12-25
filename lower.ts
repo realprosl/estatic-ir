@@ -1,5 +1,5 @@
 import {profileBegin,profileEnd} from "../analysis/index";
-import { IrDispatch, IrCleanupScope, IrDiscriminant, IrRuntimeContract, IrType, IrSource, IrPlace, IrInstruction, IrBlock, IrFunction, IrModule, IrIssue, IrProject, IrAnnotation, IrWorker } from "./model";
+import { IrDispatch, IrCleanupScope, IrTry, IrTryFrame, IrDiscriminant, IrRuntimeContract, IrType, IrSource, IrPlace, IrInstruction, IrBlock, IrFunction, IrModule, IrIssue, IrProject, IrAnnotation, IrWorker } from "./model";
 import { irOperations, irOperationIndex } from "./operations";
 import { ModuleGraph, claimGraph, workerLibrary } from "../modules/index";
 import { linkWorkers } from "./workers";
@@ -40,6 +40,8 @@ function userIrMessage(message: string): string {
 
 // Símbolos que son un sitio en memoria (no funciones, clases ni módulos).
 function localValue(kind: string): boolean { return ["VariableDeclaration","UsingDeclaration","ArrayBinding","ObjectBinding","Parameter","ClassField","InterfaceField","receiver"].includes(kind); }
+// Lo que puede lanzar una excepción (o llamar a quien la lanza).
+const throwingOps: string[] = ["call","callIndirect","interfaceCall","runtimeCall","intrinsic","backendEscape","resume","iterator","iterHasNext","iterNext"];
 export class IrLowering {
   interfaceFrom: number[]; interfaceTo: number[];
   dispatchInterfaces: number[]; dispatchNames: string[]; dispatchSignatures: number[];
@@ -51,6 +53,8 @@ export class IrLowering {
   mutatedPlace: number;
   // #273: texto y posición del JSON.parse constante que se construye al compilar.
   jsonText: string; jsonAt: number; jsonEscapes: boolean;
+  // Los try abiertos, la última instrucción que puede lanzar (su nodo, o -1) y el error del catch.
+  tries: rc<IrTryFrame>[]; thrower: number; caught: number;
   cleanupScopes: IrCleanupScope[]; breakDepths: number[]; continueDepths: number[];
   // Copias hechas para leer de una unión: escribir en ellas se perdería.
   readOnlyPlaces: number[]; readOnlyFields: IrDiscriminant[];
@@ -68,7 +72,7 @@ export class IrLowering {
     this.graph = graph; claimGraph(this.graph); this.binding = binding; this.checked = checked; this.result = new IrProject(); this.resourceIndex = new ResourceFields(); this.typeIndex = new Map<string,number>(); this.jsonText = ""; this.jsonAt = 0; this.jsonEscapes = false;
     this.nodeOffsets = []; this.sourceIndex = []; this.sources = []; this.receiverSymbols = []; this.symbolByIdentity = new Map<string,number>();
     this.valueOffsets = []; this.lastValueTargets = []; this.readonlyReceivers = new Map<string,boolean>();
-    this.module = 0; this.currentFunction = -1; this.block = 0; this.symbols = []; this.breakTargets = []; this.continueTargets = [];
+    this.tries = []; this.thrower = -1; this.caught = -1; this.module = 0; this.currentFunction = -1; this.block = 0; this.symbols = []; this.breakTargets = []; this.continueTargets = [];
     this.overrideNodes = []; this.overridePlaces = []; this.neverFunctions = []; this.optionalActive = []; this.mutatedPlace = -1;
     this.cleanupScopes = []; this.breakDepths = []; this.continueDepths = []; this.readOnlyPlaces = []; this.readOnlyFields = [];
     this.receiverOverride = -1; this.preparedArguments = []; this.preparedCall = -1;
@@ -518,16 +522,23 @@ export class IrLowering {
     }
     const result: number = this.emit("variant",typeId,values,-1,-1,shape.tag,id); this.setNames(names); return result;
   }
-  newBlock(id: number): number { { const pendingPush: rc<IrBlock> = new IrBlock(this.source(id)); this.result.functions[this.currentFunction].blocks.push(pendingPush); } return this.result.functions[this.currentFunction].blocks.length-1; }
+  newBlock(id: number): number { { const pendingPush: rc<IrBlock> = new IrBlock(this.source(id)); if (this.tries.length > 0) pendingPush.region = this.tries[this.tries.length-1].region; this.result.functions[this.currentFunction].blocks.push(pendingPush); } return this.result.functions[this.currentFunction].blocks.length-1; }
   open(): boolean { return this.result.functions[this.currentFunction].blocks[this.block].terminator == ""; }
   terminate(op: string, value: number, targets: number[], id: number): void {
+    this.split();
     this.result.functions[this.currentFunction].blocks[this.block].terminator = op;
     this.result.functions[this.currentFunction].blocks[this.block].value = value;
     this.result.functions[this.currentFunction].blocks[this.block].targets = targets;
     this.result.functions[this.currentFunction].blocks[this.block].source = this.source(id);
   }
+  // Dentro de un try, lo que puede lanzar cierra su bloque con dos salidas: seguir o ir al
+  // destino. Se hace al emitir lo siguiente: hay quien completa la última instrucción emitida.
+  split(): void {
+    if (this.thrower < 0) return; const id: number = this.thrower; this.thrower = -1;
+    const next: number = this.newBlock(id); this.terminate("invoke",-1,[next,this.tries[this.tries.length-1].handler],id); this.block = next;
+  }
   emit(op: string, typeId: number, operands: number[], place: number, callee: number, text: string, id: number): number {
-    let value: number = -1;
+    this.split(); let value: number = -1;
     if (place >= 0 && this.readOnlyPlaces.length > 0 && (op == "address" || (op == "borrow" && text == "ref") || (op == "store" && this.result.functions[this.currentFunction].places[place].kind != "local"))) {
       let root: number = place; while (root >= 0 && this.result.functions[this.currentFunction].places[root].kind != "local") root = ["ref","ptr","rc"].includes(this.result.typeDefinitions[this.result.functions[this.currentFunction].places[this.result.functions[this.currentFunction].places[root].base].typeId].kind) ? -1 : this.result.functions[this.currentFunction].places[root].base;
       if (root >= 0 && this.readOnlyPlaces.includes(root)) this.fail(id,"No se puede modificar aquí a través de una unión: estrecha antes a una sola alternativa");
@@ -536,7 +547,77 @@ export class IrLowering {
     let instruction: rc<IrInstruction> = new IrInstruction(op,value,typeId,this.source(id));
     const known: number = irOperationIndex(op); if (known >= 0) instruction.effects = irOperations[known].effects;
     instruction.operands = operands; instruction.place = place; instruction.callee = callee; instruction.text = text;
-    this.result.functions[this.currentFunction].blocks[this.block].instructions.push(instruction); return value;
+    this.result.functions[this.currentFunction].blocks[this.block].instructions.push(instruction); if (this.tries.length > 0 && throwingOps.includes(op)) this.thrower = id; return value;
+  }
+  // Abre una región try. Lo que se baje hasta closeTry queda protegido.
+  openTry(id: number, finalizer: boolean): rc<IrTryFrame> {
+    this.split(); const outer: number = this.tries.length > 0 ? this.tries[this.tries.length-1].region : -1; const handler: number = this.newBlock(id);
+    const region: number = this.result.functions[this.currentFunction].tries.length;
+    let frame: rc<IrTryFrame> = new IrTryFrame(region,outer,handler,finalizer,this.cleanupScopes.length,this.breakTargets.length,this.continueTargets.length);
+    this.tries.push(frame); const entry: number = this.newBlock(id); const first: number = this.newBlock(id); this.result.functions[this.currentFunction].tries.push(new IrTry(outer,entry,handler));
+    this.terminate("jump",-1,[entry],id); this.block = entry; this.terminate("invoke",-1,[first,handler],id); this.block = first; return frame;
+  }
+  // Cierra la región y sigue en su destino, con el error y sin lo que se quedó a medias.
+  closeTry(frame: rc<IrTryFrame>, after: number, typeId: number, id: number): number {
+    if (this.open()) this.terminate("jump",-1,[after],id); this.tries.pop(); this.block = frame.handler;
+    const error: number = this.emit("caught",typeId,[],-1,-1,numberToString(frame.region),id);
+    for (let p: number = frame.places.length-1; p >= 0; p = p-1) this.emit("dropRemaining",-1,[],frame.places[p],-1,"",id);
+    return error;
+  }
+  // Un finally se baja una vez por cada forma de salir (normal, error, return, break, continue):
+  // así cada salida conserva lo que sabe el verificador, y el código es el que se ejecuta.
+  finalizer(last: number): void {
+    const start: number = this.symbols.length; this.statement(last); for (let at: number = start; at < this.symbols.length; at = at+1) if (!this.globalSymbols.includes(this.symbols[at])) this.symbols[at] = -1;
+  }
+  tryStatement(id: number): void {
+    const n = this.node(id); const handler: number = bindingChild(n,EdgeRole.Handler); const last: number = bindingChild(n,EdgeRole.Finalizer); const body: number = bindingChild(n,EdgeRole.Body);
+    const typeId: number = this.typeId(this.checked.files[this.module].types[id],id);
+    if (last < 0) { this.tryCatch(id,body,handler,typeId); return; }
+    const normal: number = this.newBlock(id); const after: number = this.newBlock(id); let frame: rc<IrTryFrame> = this.openTry(id,true); if (handler >= 0) this.tryCatch(id,body,handler,typeId); else this.statement(body);
+    const error: number = this.closeTry(frame,normal,typeId,id); this.finalizer(last); if (this.open()) this.throwValue(error,id);
+    this.block = normal; this.finalizer(last); if (this.open()) this.terminate("jump",-1,[after],id);
+    if (frame.returnExit >= 0) {
+      this.block = frame.returnExit; this.finalizer(last);
+      if (this.open()) { const kept: number = this.result.functions[this.currentFunction].bodyReturns; this.leaveReturn(frame.returned < 0 ? -1 : this.emit(this.result.typeDefinitions[kept].resource ? "move" : "load",kept,[],frame.returned,-1,"",id),id); }
+    }
+    if (frame.breakExit >= 0) { this.block = frame.breakExit; this.finalizer(last); if (this.open()) this.leaveLoop(true,id); }
+    if (frame.continueExit >= 0) { this.block = frame.continueExit; this.finalizer(last); if (this.open()) this.leaveLoop(false,id); }
+    this.block = after; if (!this.reached(after)) this.terminate("unreachable",-1,[],id);
+  }
+  tryCatch(id: number, body: number, handler: number, typeId: number): void {
+    const after: number = this.newBlock(id); let frame: rc<IrTryFrame> = this.openTry(id,false); this.statement(body);
+    this.caught = this.closeTry(frame,after,typeId,id); this.statement(handler); if (this.open()) this.terminate("jump",-1,[after],id);
+    this.block = after; if (!this.reached(after)) this.terminate("unreachable",-1,[],id);
+  }
+  reached(block: number): boolean { for (const b of this.result.functions[this.currentFunction].blocks) if (b.targets.includes(block)) return true; return false; }
+  throwValue(value: number, id: number): void { this.split(); let targets: number[] = []; if (this.tries.length > 0) targets.push(this.tries[this.tries.length-1].handler); this.terminate("throw",value,targets,id); }
+  // El try con finally más interior que se cruza al salir: el de la función entera, o el del bucle.
+  crossed(kind: string): number {
+    for (let at: number = this.tries.length-1; at >= 0; at = at-1) if (this.tries[at].finalizer && (kind == "return" || (kind == "break" ? this.breakTargets.length <= this.tries[at].breaks : this.continueTargets.length <= this.tries[at].continues))) return at;
+    return -1;
+  }
+  exitBlock(at: number, id: number): number { const block: number = this.newBlock(id); this.result.functions[this.currentFunction].blocks[block].region = this.tries[at].outer; return block; }
+  leaveReturn(value: number, id: number): void {
+    const at: number = this.crossed("return"); if (at < 0) { this.cleanup(0,id); this.terminate("return",value,[],id); return; }
+    let frame: rc<IrTryFrame> = this.tries[at];
+    if (value >= 0) {
+      if (frame.returned < 0) {
+        const kept: number = this.result.functions[this.currentFunction].bodyReturns; frame.returned = this.local(-1,kept,false,id);
+        if (this.result.typeDefinitions[kept].resource) { this.cleanupScopes[frame.depth-1].places.push(frame.returned); if (at > 0) this.tries[at-1].places.push(frame.returned); }
+      }
+      this.emit("store",-1,[value],frame.returned,-1,"",id);
+    }
+    this.cleanup(frame.depth,id); if (frame.returnExit < 0) frame.returnExit = this.exitBlock(at,id); this.terminate("jump",-1,[frame.returnExit],id);
+  }
+  leaveLoop(breaking: boolean, id: number): void {
+    const at: number = this.crossed(breaking ? "break" : "continue");
+    if (at < 0) {
+      const targets: number[] = breaking ? this.breakTargets : this.continueTargets; const depths: number[] = breaking ? this.breakDepths : this.continueDepths;
+      this.cleanup(depths[depths.length-1],id); this.terminate("jump",-1,[targets[targets.length-1]],id); return;
+    }
+    let frame: rc<IrTryFrame> = this.tries[at]; this.cleanup(frame.depth,id); let exit: number = breaking ? frame.breakExit : frame.continueExit;
+    if (exit < 0) { exit = this.exitBlock(at,id); if (breaking) frame.breakExit = exit; else frame.continueExit = exit; }
+    this.terminate("jump",-1,[exit],id);
   }
   reference(id: number): number {
     let target: number = this.binding.files[this.module].valueTargets[id];
@@ -640,8 +721,22 @@ export class IrLowering {
   }
   decodeTemplatePart(raw: string): string { return decodeEscapes(raw); }
 
+  // Llamada desde código sin excepciones a lo que puede lanzar: la llamada va en un try y da su Result.
+  settledCall(id: number): number {
+    const whole: string = this.checked.files[this.module].types[id]; const inner: string = this.checked.files[this.module].settled.get(id) ?? ""; const typeId: number = this.typeId(whole,id);
+    this.checked.files[this.module].settled.delete(id); this.checked.files[this.module].types[id] = inner; let result: number = -1;
+    if (genericBase(inner) == "Promise") result = this.runtime("!Promise.settle",typeId,[this.expression(id)],id,["runtime"]);
+    else {
+      const p: number = this.local(-1,typeId,false,id); this.track(p); const error: number = this.result.typeDefinitions[typeId].arguments[1]; const after: number = this.newBlock(id); let frame: rc<IrTryFrame> = this.openTry(id,false);
+      let value: number = this.expression(id); if (value < 0) value = this.emit("constant",this.typeId("boolean",id),[],-1,-1,"true",id);
+      this.emit("store",-1,[this.emit("result",typeId,[value],-1,-1,"Ok",id)],p,-1,"",id); const caught: number = this.closeTry(frame,after,error,id);
+      this.emit("store",-1,[this.emit("result",typeId,[caught],-1,-1,"Err",id)],p,-1,"",id); this.terminate("jump",-1,[after],id); this.block = after;
+      result = this.emit(this.result.typeDefinitions[typeId].resource ? "move" : "load",typeId,[],p,-1,"",id);
+    }
+    this.checked.files[this.module].settled.set(id,inner); this.checked.files[this.module].types[id] = whole; return result;
+  }
   expression(id: number): number {
-    if (id < 0) return -1;
+    if (id < 0) return -1; if (this.checked.files[this.module].settled.size > 0 && this.checked.files[this.module].settled.has(id)) return this.settledCall(id);
     for (let at: number = this.overrideNodes.length-1; at >= 0; at = at-1) if (this.overrideNodes[at] == id) return this.emit("load",this.result.functions[this.currentFunction].places[this.overridePlaces[at]].typeId,[],this.overridePlaces[at],-1,"",id);
     if (this.checked.files[this.module].constantStates[id] == "evaluated") return this.evaluatedConstant(id);
     if (this.checked.files[this.module].constantStates[id] == "json") { const built: number = this.jsonConstant(id); if (built >= 0) return built; }
@@ -796,6 +891,7 @@ export class IrLowering {
     // Signed minimums and exact u64 values must never pass through a double
     // or through an out-of-range positive signed intermediate.
     if (exact != "" && (kind == NodeKind.LiteralExpression || kind == NodeKind.UnaryExpression)) return this.emit("constant",typeId,[],-1,-1,exact,id);
+    if (kind == NodeKind.LiteralExpression && n.get(AttributeKind.Form) == "caught") return this.caught;
     if (kind == NodeKind.LiteralExpression) {
       let text: string = n.get(AttributeKind.LiteralType) == "number" ? n.get(AttributeKind.Raw) : n.get(AttributeKind.Value);
       // #414: las partes de un tagged template llegan en crudo, como las de un template.
@@ -865,6 +961,7 @@ export class IrLowering {
           }
         }
       }
+      if (op == "instanceof" && this.settled(id) > 0) return this.emit("constant",typeId,[],-1,-1,"true",id);
       if (op == "instanceof") { const value: number = this.expression(left); const target: string = this.resolved(this.checked.files[this.module].types[right]); const result: number = this.emit("typeTest",typeId,[value],-1,-1,"",id); this.result.functions[this.currentFunction].blocks[this.block].instructions[this.result.functions[this.currentFunction].blocks[this.block].instructions.length-1].signature = this.typeId(target.slice(6,target.length),id); return result; }
       const a: number = this.widenLiteral(this.readValue(this.expression(left),left),id); const b: number = this.widenLiteral(this.readValue(this.expression(right),right),id);
       return this.binary(op,a,b,typeId,id);
@@ -1081,8 +1178,25 @@ export class IrLowering {
     const yes: number = this.newBlock(id); const no: number = this.newBlock(id); this.terminate("branch",present,[yes,no],id); this.block = no; this.terminate("trap",-1,[],id); this.block = yes;
     return this.projection(place,"checkedView",shape.arguments[0],-1,-1,id);
   }
+  // Guarda el valor de una rama y sigue; una rama de tipo never (c ? fallar() : n) no vuelve.
+  settleBranch(value: number, typeId: number, result: number, join: number, id: number): void {
+    if (result >= 0 && value < 0) { this.terminate("unreachable",-1,[],id); return; }
+    if (result >= 0) this.emit("store",-1,[this.convert(value,typeId,id)],result,-1,"",id); this.terminate("jump",-1,[join],id);
+  }
+  // Condición que el tipo ya decide (e instanceof Error con e: Error): 1 cierta, -1 falsa, 0 no se sabe.
+  // La otra rama no se baja: allí la variable no tiene tipo.
+  settled(id: number): number {
+    if (id < 0) return 0; const n = this.node(id); const op: string = n.get(AttributeKind.Operator);
+    if (n.kind == NodeKind.UnaryExpression && op == "!") return -this.settled(bindingChild(n,EdgeRole.Operand));
+    if (n.kind != NodeKind.BinaryExpression) return 0; const right: number = bindingChild(n,EdgeRole.Right); const left: number = bindingChild(n,EdgeRole.Left);
+    if (op == "&&" || op == "||") { const first: number = this.settled(left); return first == (op == "&&" ? -1 : 1) ? first : first == 0 ? 0 : this.settled(right); }
+    if (op != "instanceof" || this.kindOf(left) != NodeKind.IdentifierExpression) return 0;
+    const target: string = this.checked.files[this.module].types[right]; const symbol: number = canonicalSymbol(target.slice(6,target.length));
+    return symbol >= 0 && this.binding.symbols[symbol].kind == "InterfaceDeclaration" ? 1 : 0;
+  }
   conditional(id: number, condition: number, yes: number, no: number, typeId: number, logical: string): number {
     if (logical == "" && this.result.typeDefinitions[typeId].kind == "constRef") return this.borrowedConditional(id,condition,yes,no,typeId);
+    if (this.settled(condition) != 0) { const chosen: number = this.settled(condition) > 0 ? yes : no; const kept: number = this.expression(chosen); return kept < 0 ? kept : this.convert(kept,typeId,id); }
     const value: number = this.truth(condition);
     // Void branches have effects but no value to store at the join.
     const p: number = this.result.types[typeId] == "void" ? -1 : this.local(-1,typeId,false,id);
@@ -1090,10 +1204,10 @@ export class IrLowering {
     this.terminate("branch",value,[a,b],id);
     this.block = a;
     const left: number = logical == "||" ? value : this.branchValue(yes,typeId);
-    if (p >= 0) this.emit("store",-1,[this.convert(left,typeId,id)],p,-1,"",id); this.terminate("jump",-1,[join],id);
+    this.settleBranch(left,typeId,p,join,id);
     this.block = b;
     const right: number = logical == "&&" ? value : this.branchValue(logical == "||" ? yes : no,typeId);
-    if (p >= 0) this.emit("store",-1,[this.convert(right,typeId,id)],p,-1,"",id); this.terminate("jump",-1,[join],id);
+    this.settleBranch(right,typeId,p,join,id);
     this.block = join; if (p < 0) return -1;
     this.track(p); return this.emit(this.result.typeDefinitions[typeId].resource ? "move" : "load",typeId,[],p,-1,"",id);
   }
@@ -1437,6 +1551,7 @@ export class IrLowering {
     const actual: number = this.result.functions[this.currentFunction].places[p].typeId; const shape = this.result.typeDefinitions[actual];
     if (actual == expected || expected < 0) return p;
     if (["union","sum"].includes(shape.kind)) return shape.arguments.includes(expected) ? this.projection(p,"checkedView",expected,-1,-1,id) : p;
+    if (shape.kind == "interface" && shape.methods.length > 0 && this.result.typeDefinitions[expected].kind == "record") return this.projection(p,"checkedView",expected,-1,-1,id);
     if (shape.kind != "Optional" || shape.arguments.length != 1) return p;
     const inner: number = shape.arguments[0];
     if (inner == expected || !["union","sum"].includes(this.result.typeDefinitions[inner].kind)) return p;
@@ -1467,7 +1582,7 @@ export class IrLowering {
     const input: number = this.optionalInput(left,id); const condition: number = this.optionalPresent(input,id); const result: number = this.local(-1,typeId,false,id); this.track(result);
     const yes: number = this.newBlock(id); const no: number = this.newBlock(id); const join: number = this.newBlock(id); this.terminate("branch",condition,[yes,no],id);
     this.block = yes; const payload: number = this.convert(this.optionalPayload(input,id),typeId,id); this.emit("store",-1,[payload],result,-1,"",id); this.terminate("jump",-1,[join],id);
-    this.block = no; const fallback: number = this.convert(this.expression(right),typeId,id); this.emit("store",-1,[fallback],result,-1,"",id); this.terminate("jump",-1,[join],id);
+    this.block = no; this.settleBranch(this.expression(right),typeId,result,join,id);
     this.block = join; return this.emit(this.result.typeDefinitions[typeId].resource ? "move" : "load",typeId,[],result,-1,"",id);
   }
   // El tipo de x en o?.x: el de la expresión sin su Optional, salvo que x ya sea T | undefined,
@@ -1538,14 +1653,14 @@ export class IrLowering {
     return this.suspendTask(id,task,typeId);
   }
   suspendTask(id: number, task: number, typeId: number): number {
-    const suspend: number = this.block; const resume: number = this.newBlock(id); const cancel: number = this.newBlock(id);
+    this.split(); const suspend: number = this.block; const resume: number = this.newBlock(id); const cancel: number = this.newBlock(id);
     this.result.functions[this.currentFunction].asynchronous = true; this.terminate("suspend",task,[resume,cancel],id);
     this.block = cancel; this.emit("dropFrame",-1,[],-1,-1,"",id); this.terminate("cancel",-1,[],id);
     this.block = resume; const value: number = this.emit("resume",typeId,[],-1,-1,"",id);
     this.result.functions[this.currentFunction].blocks[this.block].instructions[this.result.functions[this.currentFunction].blocks[this.block].instructions.length-1].continuation = suspend; return value;
   }
   track(place: number): void {
-    if (place >= 0 && this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId].resource && this.cleanupScopes.length > 0) this.cleanupScopes[this.cleanupScopes.length-1].places.push(place);
+    if (place >= 0 && this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId].resource && this.cleanupScopes.length > 0) { this.cleanupScopes[this.cleanupScopes.length-1].places.push(place); if (this.tries.length > 0) this.tries[this.tries.length-1].places.push(place); }
   }
   cleanup(depth: number, id: number): void {
     for (let s: number = this.cleanupScopes.length-1; s >= depth; s = s-1) for (let p: number = this.cleanupScopes[s].places.length-1; p >= 0; p = p-1) this.emit("dropRemaining",-1,[],this.cleanupScopes[s].places[p],-1,"",id);
@@ -1781,6 +1896,8 @@ export class IrLowering {
     if ([NodeKind.ImportDeclaration,NodeKind.ExportNamedDeclaration,NodeKind.ExportAllDeclaration,NodeKind.ModuleHeaderDeclaration,NodeKind.TypeAliasDeclaration,NodeKind.InterfaceDeclaration].includes(kind)) return;
     if (kind == NodeKind.DeleteStatement) { const index = this.node(bindingChild(n,EdgeRole.Target)); const source: number = bindingChild(index,EdgeRole.Object); const p: number = this.materialize(source); const inputType: number = this.result.functions[this.currentFunction].places[p].typeId; const view: number = this.emit("borrow",this.typeId("ref<"+this.result.types[inputType]+">",id),[],p,-1,"ref",id); const key: number = this.expression(bindingChild(index,EdgeRole.Index)); this.runtime(this.result.typeDefinitions[inputType].kind+".delete",this.typeId("void",id),[view,key],id,["runtime","mutate"]); return; }
     if (kind == NodeKind.SwitchStatement) { this.switchStatement(id); return; }
+    if (kind == NodeKind.TryStatement) { this.tryStatement(id); return; }
+    if (kind == NodeKind.ThrowStatement) { const value: number = this.convert(this.expression(bindingChild(n,EdgeRole.Value)),this.typeId(this.checked.files[this.module].types[id],id),id); this.throwValue(value,id); return; }
     if (kind == NodeKind.ForOfStatement || kind == NodeKind.ForInStatement) { this.iteration(id); return; }
     if (kind == NodeKind.ClassDeclaration) { this.staticFields(id,false); return; }
     if (kind == NodeKind.EnumDeclaration || kind == NodeKind.UnionDeclaration) return;
@@ -1801,8 +1918,9 @@ export class IrLowering {
       // #236: return f() con f de tipo never: la llamada no vuelve, así que no hay valor que devolver.
       if (bindingChild(n,EdgeRole.Value) >= 0 && this.checked.files[this.module].types[bindingChild(n,EdgeRole.Value)] == "never") { this.expression(bindingChild(n,EdgeRole.Value)); this.terminate("unreachable",-1,[],id); return; }
       const value: number = this.expression(bindingChild(n,EdgeRole.Value));
-      const converted: number = this.convert(value,this.result.functions[this.currentFunction].bodyReturns,id); this.cleanup(0,id); this.terminate("return",converted,[],id); return;
+      const converted: number = this.convert(value,this.result.functions[this.currentFunction].bodyReturns,id); this.leaveReturn(converted,id); return;
     }
+    if (kind == NodeKind.IfStatement && this.settled(bindingChild(n,EdgeRole.Condition)) != 0) { this.statement(bindingChild(n,this.settled(bindingChild(n,EdgeRole.Condition)) > 0 ? EdgeRole.ThenBranch : EdgeRole.ElseBranch)); return; }
     if (kind == NodeKind.IfStatement) {
       const value: number = this.truth(bindingChild(n,EdgeRole.Condition));
       const yes: number = this.newBlock(id); const no: number = this.newBlock(id); const join: number = this.newBlock(id);
@@ -1826,7 +1944,7 @@ export class IrLowering {
     if (kind == NodeKind.BreakStatement || kind == NodeKind.ContinueStatement) {
       const targets: number[] = kind == NodeKind.BreakStatement ? this.breakTargets : this.continueTargets;
       if (targets.length == 0) { this.fail(id,"Salida sin destino"); return; }
-      const depths: number[] = kind == NodeKind.BreakStatement ? this.breakDepths : this.continueDepths; this.cleanup(depths[depths.length-1],id); this.terminate("jump",-1,[targets[targets.length-1]],id); return;
+      this.leaveLoop(kind == NodeKind.BreakStatement,id); return;
     }
     this.fail(id,"Sentencia sin contrato de lowering: "+nodeKindName(kind));
   }
@@ -2021,7 +2139,7 @@ export class IrLowering {
     }
     for (let f: number = 0; f < this.result.functions.length; f = f+1) {
       if (trace && (f == 0 || Date.now()-reported >= 1000)) { reported = Date.now(); progressDetail("frontend: IR: función "+(f+1)+" de "+this.result.functions.length+" descubiertas ("+(reported-started)+" ms)"); }
-      this.currentFunction = f; this.module = this.functionModules[f]; this.symbols = []; this.breakTargets = []; this.continueTargets = []; this.breakDepths = []; this.continueDepths = []; this.readOnlyPlaces = []; this.readOnlyFields = []; this.cleanupScopes = [new IrCleanupScope()];
+      this.currentFunction = f; this.module = this.functionModules[f]; this.symbols = []; this.breakTargets = []; this.continueTargets = []; this.breakDepths = []; this.continueDepths = []; this.readOnlyPlaces = []; this.readOnlyFields = []; this.tries = []; this.thrower = -1; this.caught = -1; this.cleanupScopes = [new IrCleanupScope()];
       const id: number = this.functionNodes[f]; this.block = this.newBlock(id);
       if (this.result.functions[f].name == "$fini") {
         for (let g: number = this.globalSymbols.length-1; g >= 0; g = g-1) if (this.result.globals[g].source.moduleId == this.checked.moduleRecords[this.module].id && this.result.typeDefinitions[this.result.globals[g].typeId].resource) this.emit("dropRemaining",-1,[],this.place(this.globalSymbols[g],id),-1,"",id);
@@ -2050,7 +2168,7 @@ export class IrLowering {
           }
         }
         const body: number = this.childOf(id,EdgeRole.Body);
-        if (body >= 0 && this.kindOf(body) != NodeKind.BlockStatement) { const returned: number = this.convert(this.expression(body),this.result.functions[f].bodyReturns,id); this.cleanup(0,id); this.terminate("return",returned,[],id); }
+        if (body >= 0 && this.kindOf(body) != NodeKind.BlockStatement) { const value: number = this.expression(body); if (value < 0 && this.checked.files[this.module].types[body] == "never") this.terminate("unreachable",-1,[],id); else { const returned: number = this.convert(value,this.result.functions[f].bodyReturns,id); this.cleanup(0,id); this.terminate("return",returned,[],id); } }
         else if (body >= 0) this.statement(body);
         else if (this.kindOf(id) == NodeKind.FunctionDeclaration) {
           let native: boolean = false;

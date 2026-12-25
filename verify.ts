@@ -113,6 +113,8 @@ export class IrVerifier {
       if (!hasResult || i.operands.length != 2 || !valid) this.error(i.source,"Operación binaria inválida");
     } else if (i.op == "dropFrame") {
       if (!f.asynchronous || hasResult || i.typeId != -1 || i.operands.length != 0) this.error(i.source,"Limpieza de frame inválida");
+    } else if (i.op == "caught") {
+      if (!hasResult || i.operands.length != 0 || f.tries.length == 0) this.error(i.source,"Caught fuera de una función con try");
     } else if (i.op == "yield") {
       // #240: solo en un function*, con un valor del T de su Generator<T>.
       const returns = this.project.typeDefinitions[f.returns];
@@ -280,8 +282,9 @@ export class IrVerifier {
           this.definitions[f.blocks[b].instructions[at].result] = b; this.positions[f.blocks[b].instructions[at].result] = at;
         }
       }
-      const count: number = f.blocks[b].terminator == "jump" ? 1 : f.blocks[b].terminator == "branch" || f.blocks[b].terminator == "suspend" ? 2 : 0;
-      if (!["jump","branch","return","unreachable","suspend","cancel","trap"].includes(f.blocks[b].terminator) || f.blocks[b].targets.length != count) this.error(f.blocks[b].source,"Terminador inválido");
+      const count: number = f.blocks[b].terminator == "jump" ? 1 : ["branch","suspend","invoke"].includes(f.blocks[b].terminator) ? 2 : f.blocks[b].terminator == "throw" ? f.blocks[b].targets.length : 0;
+      if (!["jump","branch","return","unreachable","suspend","cancel","trap","invoke","throw"].includes(f.blocks[b].terminator) || f.blocks[b].targets.length != count) this.error(f.blocks[b].source,"Terminador inválido");
+      this.regions(f,b);
       for (const target of f.blocks[b].targets) if (target < 0 || target >= f.blocks.length) this.error(f.blocks[b].source,"Destino de bloque inexistente");
     }
     // CFG edges and projection identities do not change during the fixed point.
@@ -325,12 +328,24 @@ export class IrVerifier {
       } else if (f.blocks[b].terminator == "branch") {
         this.use(f,f.blocks[b].value,b,f.blocks[b].instructions.length,f.blocks[b].source);
         if (this.operandType(f,f.blocks[b].value) != "boolean") this.error(f.blocks[b].source,"Branch requiere boolean");
+      } else if (f.blocks[b].terminator == "throw") {
+        this.use(f,f.blocks[b].value,b,f.blocks[b].instructions.length,f.blocks[b].source); if (!this.value(f,f.blocks[b].value)) this.error(f.blocks[b].source,"Throw sin valor");
       } else if (f.blocks[b].terminator == "return") {
         if (this.project.types[f.bodyReturns] == "void") { if (f.blocks[b].value != -1) this.error(f.blocks[b].source,"Return void con valor"); }
         else { this.use(f,f.blocks[b].value,b,f.blocks[b].instructions.length,f.blocks[b].source); if (!this.value(f,f.blocks[b].value) || f.values[f.blocks[b].value] != f.bodyReturns) this.error(f.blocks[b].source,"Tipo de retorno incompatible"); }
       } else if (f.blocks[b].value != -1) this.error(f.blocks[b].source,"Valor inesperado en terminador");
     }
     for (const definition of this.definitions) if (definition < 0) this.error(f.source,"Temporal sin definición");
+  }
+  // Regiones try: se entra solo por su bloque de entrada, y `invoke` y `throw` siguen en su destino.
+  regions(f: constRef<IrFunction>, b: number): void {
+    const block = f.blocks[b]; if (block.region < -1 || block.region >= f.tries.length) { this.error(block.source,"Región try inexistente"); return; }
+    if (block.terminator == "invoke" && block.region < 0) this.error(block.source,"Invoke fuera de una región try");
+    if (block.terminator == "throw" && block.targets.length != (block.region < 0 ? 0 : 1)) this.error(block.source,"Throw con destino incompatible");
+    for (const target of block.targets) if (target >= 0 && target < f.blocks.length && f.blocks[target].region != block.region) {
+      let outer: number = block.region; let steps: number = 0; while (outer >= 0 && outer != f.blocks[target].region && steps <= f.tries.length) { outer = f.tries[outer].parent; steps = steps+1; }
+      const entered: number = f.blocks[target].region; if (outer != entered && !(entered >= 0 && f.tries[entered].entry == target && f.tries[entered].parent == block.region)) this.error(block.source,"Salto al interior de una región try");
+    }
   }
   bodies(start: number, end: number, routes: ref<IrIssue[]>): void {
     for (let at: number = start; at < end; at = at+1) { const fn: number = at; for (const contract of this.project.functions[fn].effectContracts) if (contract < 0 || contract >= this.project.effectContracts.length || this.project.effectContracts[contract].source.moduleId != this.project.functions[fn].source.moduleId || this.project.effectContracts[contract].source.node != this.project.functions[fn].source.node) this.error(this.project.functions[fn].source,"Contrato de función inexistente"); if (!this.nativeBinding(this.project.functions[fn])) { const f: rc<IrFunction> = this.project.functions[fn]; this.functionBody(f); } } // copia: #346

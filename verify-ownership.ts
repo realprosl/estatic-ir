@@ -32,13 +32,15 @@ export function verifyOwnershipRoutes(project: constRef<IrProject>, f: constRef<
       for (let k: number = 0; k < f.blocks[b].instructions.length; k = k+1) {
         const op: string = f.blocks[b].instructions[k].op; const place: number = f.blocks[b].instructions[k].place; const result: number = f.blocks[b].instructions[k].result;
         if (op == "dropFrame") for (let at: number = 0; at < count; at = at+1) { must[at] = false; may[at] = false; }
+        // Al llegar aquí por una excepción, los temporales de la región ya no existen.
+        if (op == "caught") for (let at: number = 0; at < offset; at = at+1) if (slot[at] >= 0) { must[slot[at]] = false; may[slot[at]] = false; }
         for (const operand of f.blocks[b].instructions[k].operands) if (operand >= 0 && operand < offset && slot[operand] >= 0) { must[slot[operand]] = false; may[slot[operand]] = false; }
         if (op == "store" && place >= 0 && slot[offset+place] >= 0) { must[slot[offset+place]] = true; may[slot[offset+place]] = true; }
         if ((op == "move" || op == "dropRemaining") && place >= 0 && slot[offset+place] >= 0) { must[slot[offset+place]] = false; may[slot[offset+place]] = false; }
         if (result >= 0 && slot[result] >= 0) { must[slot[result]] = true; may[slot[result]] = true; }
       }
       const returned: number = f.blocks[b].value;
-      if ((f.blocks[b].terminator == "return" || f.blocks[b].terminator == "suspend") && returned >= 0 && slot[returned] >= 0) { must[slot[returned]] = false; may[slot[returned]] = false; }
+      if (["return","suspend","throw"].includes(f.blocks[b].terminator) && returned >= 0 && slot[returned] >= 0) { must[slot[returned]] = false; may[slot[returned]] = false; }
       for (let at: number = 0; at < count; at = at+1) if (facts[b].must[at] != must[at] || facts[b].may[at] != may[at]) { facts[b].must[at] = must[at]; facts[b].may[at] = may[at]; changed = true; }
     }
   }
@@ -49,13 +51,15 @@ export function verifyOwnershipRoutes(project: constRef<IrProject>, f: constRef<
     for (let k: number = 0; k < f.blocks[b].instructions.length; k = k+1) {
       const op: string = f.blocks[b].instructions[k].op; const place: number = f.blocks[b].instructions[k].place; const result: number = f.blocks[b].instructions[k].result;
       if (op == "dropFrame") for (let at: number = 0; at < count; at = at+1) { must[at] = false; may[at] = false; }
+        // Al llegar aquí por una excepción, los temporales de la región ya no existen.
+        if (op == "caught") for (let at: number = 0; at < offset; at = at+1) if (slot[at] >= 0) { must[slot[at]] = false; may[slot[at]] = false; }
       for (const operand of f.blocks[b].instructions[k].operands) if (operand >= 0 && operand < offset && slot[operand] >= 0) { if (!must[slot[operand]]) issues.push(new IrIssue("IR_INVALID","Temporal con ownership consumido o no disponible en todas las rutas",f.blocks[b].instructions[k].source)); must[slot[operand]] = false; may[slot[operand]] = false; }
       if (op == "store" && place >= 0 && slot[offset+place] >= 0) { must[slot[offset+place]] = true; may[slot[offset+place]] = true; }
       if ((op == "move" || op == "dropRemaining") && place >= 0 && slot[offset+place] >= 0) { if (op == "move" && !must[slot[offset+place]]) issues.push(new IrIssue("IR_INVALID","Move de owner no disponible",f.blocks[b].instructions[k].source)); must[slot[offset+place]] = false; may[slot[offset+place]] = false; }
       if (result >= 0 && slot[result] >= 0) { if (may[slot[result]]) issues.push(new IrIssue("IR_INVALID","Temporal owner sobrescrito sin consumo",f.blocks[b].instructions[k].source)); must[slot[result]] = true; may[slot[result]] = true; }
     }
     const returned: number = f.blocks[b].value;
-    if ((f.blocks[b].terminator == "return" || f.blocks[b].terminator == "suspend") && returned >= 0 && slot[returned] >= 0) { if (!must[slot[returned]]) issues.push(new IrIssue("IR_INVALID","Retorno de owner consumido",f.blocks[b].source)); may[slot[returned]] = false; }
+    if (["return","suspend","throw"].includes(f.blocks[b].terminator) && returned >= 0 && slot[returned] >= 0) { if (!must[slot[returned]]) issues.push(new IrIssue("IR_INVALID","Retorno de owner consumido",f.blocks[b].source)); may[slot[returned]] = false; }
     if (["return","cancel"].includes(f.blocks[b].terminator)) for (let at: number = 0; at < count; at = at+1) if (may[at]) issues.push(new IrIssue("IR_INVALID","Salida sin consumir o limpiar un recurso",f.blocks[b].source));
   }
   return issues;

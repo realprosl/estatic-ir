@@ -114,7 +114,7 @@ export function finishBorrows(project: IrProject): IrProject {
       if (analysis.liveOut[b].values.length == 0) continue;
       for (let edge: number = 0; edge < original.targets.length; edge = edge+1) {
         const target: number = original.targets[edge]; let ends: number[] = []; for (const lease of analysis.liveOut[b].values) if (!analysis.liveIn[target].values.includes(lease)) ends.push(lease);
-        if (ends.length > 0) { let block: rc<IrBlock> = new IrBlock(original.source); for (const lease of ends) { let end: rc<IrInstruction> = new IrInstruction("endBorrow",-1,-1,original.source); end.lease = lease; block.instructions.push(end); } block.terminator = "jump"; block.targets = [target]; const index: number = project.functions[f].blocks.length; project.functions[f].blocks.push(block); original.targets[edge] = index; }
+        if (ends.length > 0) { let block: rc<IrBlock> = new IrBlock(original.source); block.region = original.region; for (const lease of ends) { let end: rc<IrInstruction> = new IrInstruction("endBorrow",-1,-1,original.source); end.lease = lease; block.instructions.push(end); } block.terminator = "jump"; block.targets = [target]; const index: number = project.functions[f].blocks.length; project.functions[f].blocks.push(block); original.targets[edge] = index; }
       }
     }
   }

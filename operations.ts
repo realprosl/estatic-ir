@@ -70,6 +70,8 @@ export const irOperations: rc<IrOperation>[] = [
   new IrOperation("resume",         0,  0, "maybe", "",         "",       []),
   new IrOperation("dropFrame",      0,  0, "no",    "untyped",  "",       ["destroy"]),
   new IrOperation("yield",          1,  1, "maybe", "",         "",       []),
+  // Excepciones: el error que llega al destino de una región try (text = número de región).
+  new IrOperation("caught",         0,  0, "yes",   "",         "",       []),
 ];
 let operationIndex: Map<string,number> = new Map<string,number>();
 // Posición en irOperations, o -1 si no existe.
