@@ -1041,6 +1041,7 @@ export class IrLowering {
     if (kind == NodeKind.BinaryExpression) {
       const op: string = n.get(AttributeKind.Operator); const left: number = bindingChild(n,EdgeRole.Left); const right: number = bindingChild(n,EdgeRole.Right);
       if (op == "&&" || op == "||") return this.logical(id,left,right,typeId,op);
+      if (op == "??" && this.checked.files[this.module].signatures[id] == "!present") return this.convert(this.expression(left),typeId,id);
       if (op == "??") return this.coalesce(id,left,right,typeId);
       if (op == "in") return this.runtime("Map.has",typeId,[this.mapReceiver(right,id),this.expression(left)],id,["runtime"]);
       // x == undefined / x != undefined sobre un T | undefined (Optional<T>).
