@@ -1010,7 +1010,7 @@ export class IrLowering {
         const other: number = this.isUndefined(left) ? right : left;
         let p: number = this.materialize(other); if (p < 0) p = this.optionalInput(other,id);
         // Con ===, null y undefined son distintos.
-        if (this.result.nulls && n.get(AttributeKind.Form) != "loose") {
+        if (this.result.nulls && n.get(AttributeKind.Form) != "loose" && !this.runtimeModule()) {
           const typeId: number = this.result.functions[this.currentFunction].places[p].typeId; const view: number = this.emit("borrow",this.typeId("constRef<"+this.result.types[typeId]+">",id),[],p,-1,"constRef",id);
           const same: number = this.emit("isPresent",this.typeId("boolean",id),[view],-1,-1,this.attributeOf(other == left ? right : left,AttributeKind.Name) == "null" ? "?null" : "?undefined",id);
           return op == "==" ? same : this.emit("unary",this.typeId("boolean",id),[same],-1,-1,"!",id);
@@ -1297,7 +1297,11 @@ export class IrLowering {
       const classId: number = canonicalSymbol(memoryValue(receiver));
       if (classId >= 0) {
         const classSymbol = this.binding.symbols[classId]; const declaration = this.graph.modules[classSymbol.module].cached.result.ast.nodes[classSymbol.node]; const actuals: string[] = genericArguments(memoryValue(receiver)); let at: number = 0;
-        for (const e of declaration.edges) if (e.role == EdgeRole.TypeParameters && at < actuals.length) { from.push("@"+numberToString(this.binding.files[classSymbol.module].declarations[e.node])); to.push(actuals[at]); at = at+1; }
+        for (const e of declaration.edges) if (e.role == EdgeRole.TypeParameters && at < actuals.length) {
+          // Un método que se llama a sí mismo ya trae su T: se cambia, no se repite (cada llamada sería otra instancia, sin fin).
+          const token: string = "@"+numberToString(this.binding.files[classSymbol.module].declarations[e.node]); let known: number = -1; for (let p: number = 0; p < from.length; p = p+1) if (from[p] == token && known < 0) known = p;
+          if (known < 0) { from.push(token); to.push(actuals[at]); } else to[known] = actuals[at]; at = at+1;
+        }
       }
     }
     for (const e of n.edges) if (e.role == EdgeRole.TypeParameters) {
@@ -1423,7 +1427,8 @@ export class IrLowering {
             const context: number = this.contextFrom.length;
             for (let at: number = 0; at < this.result.functions[callee].substitutionFrom.length; at = at+1) { this.contextFrom.push(this.result.functions[callee].substitutionFrom[at]); this.contextTo.push(this.result.functions[callee].substitutionTo[at]); }
             // Un constRef<T> con valor por defecto presta un temporal, como un argumento (estatic_ts#503).
-            value = this.argumentValue(this.childOf(nodes[p],EdgeRole.DefaultValue),formal);
+            const outerReceiver: number = this.receiverOverride; if (receiver >= 0) this.receiverOverride = receiver; // (n = this.x): el objeto del método
+            value = this.argumentValue(this.childOf(nodes[p],EdgeRole.DefaultValue),formal); this.receiverOverride = outerReceiver;
             while (this.contextFrom.length > context) { this.contextFrom.pop(); this.contextTo.pop(); }
             this.module = previousModule; value = this.convert(value,expected,id);
           } else if (genericBase(formal) == "Optional") value = this.emit("none",expected,[],-1,-1,"",id);
@@ -1455,8 +1460,10 @@ export class IrLowering {
   }
   primitiveConversion(id: number, name: string, typeId: number): number {
     const input: number = this.childOf(id,EdgeRole.Args); const empty: string = this.isUndefined(input) ? this.attributeOf(input,AttributeKind.Name) : "";
+    if (name == "Boolean" && empty == "" && ["enum","literal"].includes(this.result.typeDefinitions[this.typeId(this.checked.files[this.module].types[input],input)].kind)) return this.truthyPlace(this.optionalInput(input,id),id);
     if (name == "Boolean") return empty == "" ? this.truth(input) : this.emit("constant",typeId,[],-1,-1,"false",id);
-    if (empty != "") return this.emit("constant",typeId,[],-1,-1,name == "String" ? empty : empty == "null" ? "0" : "NaN",id);
+    if (name == "Number" && empty == "undefined") { const zero: number = this.emit("constant",typeId,[],-1,-1,"0",id); return this.emit("binary",typeId,[zero,zero],-1,-1,"/",id); } // NaN
+    if (empty != "") return this.emit("constant",typeId,[],-1,-1,name == "String" ? empty : "0",id);
     let value: number = this.readValue(this.expression(input),input); const shape = this.result.typeDefinitions[this.valueType(value)];
     if (shape.kind == "enum") value = this.convert(value,shape.arguments[0],id);
     return this.runtime("builtin."+name,typeId,[value],id,["runtime","opaque"]);
@@ -1476,6 +1483,8 @@ export class IrLowering {
       const p: number = this.local(-1,valueId,false,id); this.emit("store",-1,[built],p,-1,"",id); this.track(p);
       return this.emit("borrow",typeId,[],p,-1,this.result.typeDefinitions[typeId].kind,id);
     }
+    // class Cache<K, V> { map = new Map<K, V>() }: la clave se conoce al usar la clase.
+    if (["Map","Set"].includes(genericBase(valueType)) && !["scalar","literal","enum","rc","constRc"].includes(this.result.typeDefinitions[this.typeId(genericArguments(valueType)[0],id)].kind)) this.fail(id,"una clave de Map o Set tiene que ser un valor primitivo, un enum o un rc<T>, no '"+genericArguments(valueType)[0]+"'");
     if (["Map","Set"].includes(genericBase(valueType))) { let sources: number[] = []; for (const e of this.node(id).edges) if (e.role == EdgeRole.Args) sources.push(this.expression(e.node)); return this.emit("collection",valueId,sources,-1,-1,"",id); }
     if (nominal < 0) { this.fail(id,"Construcción sin tipo nominal"); return -1; }
     const owner = this.binding.symbols[nominal]; const declaration = this.graph.modules[owner.module].cached.result.ast.nodes[owner.node];
@@ -1578,6 +1587,8 @@ export class IrLowering {
     if (n.kind != NodeKind.IdentifierExpression || !["undefined","null"].includes(n.get(AttributeKind.Name))) return false;
     const symbol: number = this.reference(id); return symbol >= 0 && (this.binding.symbols[symbol].module) < 0;
   }
+  // Los módulos del runtime se escribieron con undefined: para ellos null es lo mismo.
+  runtimeModule(): boolean { const file: string = this.graph.modules[this.module].file; return this.graph.prelude.includes(file) || (this.graph.library != "" && file.startsWith(this.graph.library+"/")); }
   emptyKind(id: number): string { return this.attributeOf(id,AttributeKind.Name) == "null" ? "null" : ""; }
   // Sin valor en p, ¿es null? Solo se pregunta si el programa usa null.
   isNull(p: number, id: number): number {
