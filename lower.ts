@@ -240,7 +240,7 @@ export class IrLowering {
     }
     if (n.kind == NodeKind.MemberExpression || n.kind == NodeKind.IndexExpression) {
       const bound: number = this.checked.files[this.module].members[id];
-      if (bound >= 0 && this.globalSymbols.includes(bound)) return this.place(bound,id);
+      if (bound >= 0 && this.globalSymbols.includes(bound)) return this.refs ? this.presentView(this.place(bound,id),this.typeId(this.optionalActive.includes(id) ? this.accessedType(id) : this.checked.files[this.module].types[id],id),id) : this.place(bound,id);
       const object: number = bindingChild(n,EdgeRole.Object); let base: number = this.materialize(object);
       if (base >= 0) { const actual: number = this.result.functions[this.currentFunction].places[base].typeId; const expected: number = this.overrideNodes.includes(object) ? actual : this.typeId(this.checked.files[this.module].types[object],object); if (actual != expected && this.result.typeDefinitions[actual].kind == "union") base = this.projection(base,"checkedView",expected,-1,-1,id); else if (actual != expected) base = this.optionalUnionView(base,expected,id); }
       const baseType: number = this.result.functions[this.currentFunction].places[base].typeId;
@@ -1205,10 +1205,15 @@ export class IrLowering {
     const n = this.node(id); if (n.kind != NodeKind.TernaryExpression || this.result.typeDefinitions[typeId].kind == "constRef" || memoryMode(this.checked.files[this.module].types[id]) != "constRef") return this.expression(id);
     return this.conditional(id,bindingChild(n,EdgeRole.Condition),bindingChild(n,EdgeRole.ThenBranch),bindingChild(n,EdgeRole.ElseBranch),typeId,"");
   }
+  // if (x) mira la variable, aunque el tipo diga que tiene valor: otra función pudo quitárselo.
+  declaredPlace(p: number): number {
+    if (!this.refs || p < 0) return p; const place = this.result.functions[this.currentFunction].places[p]; if (place.kind != "checkedView" || place.base < 0) return p;
+    return this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place.base].typeId].kind == "Optional" ? place.base : p;
+  }
   // El valor de una condición: true o false según las reglas de JavaScript.
   truth(id: number): number {
-    if (memoryValue(this.resolved(this.checked.files[this.module].types[id])) == "boolean") return this.readValue(this.expression(id),id);
-    const p: number = this.materialize(id); return p < 0 ? -1 : this.truthyPlace(p,id);
+    if (memoryValue(this.resolved(this.checked.files[this.module].types[id])) == "boolean" && !(this.refs && [NodeKind.IdentifierExpression,NodeKind.MemberExpression].includes(this.kindOf(id)) && this.attributeOf(id,AttributeKind.Optional) != "true")) return this.readValue(this.expression(id),id);
+    const p: number = this.declaredPlace(this.materialize(id)); return p < 0 ? -1 : this.truthyPlace(p,id);
   }
   // Tipos cuyos valores nunca son falsos: objetos, arrays, funciones…
   alwaysTrue(typeId: number): boolean {
@@ -1261,7 +1266,7 @@ export class IrLowering {
     const input: number = this.materialize(left); const inputType: number = this.result.functions[this.currentFunction].places[input].typeId;
     const result: number = this.result.types[typeId] == "void" ? -1 : this.local(-1,typeId,false,id); if (result >= 0) this.track(result);
     const more: number = this.newBlock(id); const done: number = this.newBlock(id); const join: number = this.newBlock(id);
-    this.terminate("branch",this.truthyPlace(input,id),op == "&&" ? [more,done] : [done,more],id);
+    this.terminate("branch",this.truthyPlace(this.declaredPlace(input),id),op == "&&" ? [more,done] : [done,more],id);
     this.block = more; const value: number = this.branchValue(right,typeId); if (this.open()) { if (result >= 0) this.emit("store",-1,[this.convert(value,typeId,id)],result,-1,"",id); this.terminate("jump",-1,[join],id); }
     this.block = done; if (result >= 0) this.keepOperand(input,inputType,typeId,result,id); if (this.open()) this.terminate("jump",-1,[join],id);
     this.block = join; return result < 0 ? -1 : this.emit("load",typeId,[],result,-1,"",id);
@@ -1355,7 +1360,11 @@ export class IrLowering {
       const classId: number = canonicalSymbol(memoryValue(receiver));
       if (classId >= 0) {
         const classSymbol = this.binding.symbols[classId]; const declaration = this.graph.modules[classSymbol.module].cached.result.ast.nodes[classSymbol.node]; const actuals: string[] = genericArguments(memoryValue(receiver)); let at: number = 0;
-        for (const e of declaration.edges) if (e.role == EdgeRole.TypeParameters && at < actuals.length) { from.push("@"+numberToString(this.binding.files[classSymbol.module].declarations[e.node])); to.push(actuals[at]); at = at+1; }
+        for (const e of declaration.edges) if (e.role == EdgeRole.TypeParameters && at < actuals.length) {
+          // Un Pila<U> creado dentro de Pila<T>: el T de sus métodos es U, no el de quien llama.
+          const token: string = "@"+numberToString(this.binding.files[classSymbol.module].declarations[e.node]); const known: number = from.indexOf(token);
+          if (known >= 0 && to[known] != actuals[at]) to[known] = actuals[at]; else { from.push(token); to.push(actuals[at]); } at = at+1;
+        }
       }
     }
     for (const e of n.edges) if (e.role == EdgeRole.TypeParameters) {
@@ -1519,7 +1528,7 @@ export class IrLowering {
     if (bytesType(valueType)) {
       // #241: un buffer o typed array propio, o una vista (préstamo) materializada en un local oculto.
       const formals: string[] = functionParams(this.resolved(this.checked.files[this.module].signatures[id])); let actuals: number[] = []; let at: number = 0;
-      for (const e of this.node(id).edges) if (e.role == EdgeRole.Args) { actuals.push(at < formals.length ? this.convert(this.argumentValue(e.node,formals[at]),this.typeId(formals[at],e.node),e.node) : this.expression(e.node)); at = at+1; }
+      for (const e of this.node(id).edges) if (e.role == EdgeRole.Args) { actuals.push(this.unshared(at < formals.length ? this.convert(this.argumentValue(e.node,formals[at]),this.typeId(formals[at],e.node),e.node) : this.expression(e.node),e.node)); at = at+1; }
       const view: boolean = formals.length > 0 && borrowedType(formals[0]);
       const built: number = this.runtime(view ? "bytes.view" : "bytes.construct",valueId,actuals,id,["runtime","opaque"]);
       if (!view) return built;
@@ -1929,7 +1938,7 @@ export class IrLowering {
       const value = this.graph.modules[member.module].cached.result.ast.nodes[bindingChild(declaration,EdgeRole.Value)];
       return this.emit("constant",typeId,[],-1,-1,value.get(AttributeKind.LiteralType) == "string" ? value.get(AttributeKind.Value) : value.get(AttributeKind.Raw) != "" ? value.get(AttributeKind.Raw) : value.get(AttributeKind.Value),id);
     }
-    if (symbol >= 0 && this.globalSymbols.includes(symbol)) return this.emit("load",typeId,[],this.place(symbol,id),-1,"",id);
+    if (symbol >= 0 && this.globalSymbols.includes(symbol)) { const p: number = this.refs ? this.presentView(this.place(symbol,id),typeId,id) : this.place(symbol,id); return this.refs ? this.convert(this.emit("load",this.result.functions[this.currentFunction].places[p].typeId,[],p,-1,"",id),typeId,id) : this.emit("load",typeId,[],p,-1,"",id); }
     // Una función de otro módulo (m.f) como valor.
     if (symbol >= 0 && this.binding.symbols[symbol].kind == "FunctionDeclaration") { const item = this.binding.symbols[symbol]; const selected: number = this.checked.files[this.module].selected[id]; return this.closureValue(item.module,selected >= 0 ? selected : item.node,this.result.types[typeId],id); }
     const name: string = n.get(AttributeKind.Member); const receiver: string = this.resolved(this.checked.files[this.module].receivers[id]);

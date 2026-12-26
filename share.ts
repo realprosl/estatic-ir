@@ -201,7 +201,7 @@ export class ObjectSharing {
     } else if (body.startsWith("!")) {
       made = this.unwrapped(signature,on,body != "!Object" && body != "!Array");
       if (method == "allSettled") own = "Promise<" + sharedBody(this.view(sharedBody(semanticElement(sharedBody(genericArguments(t)[0]))),on)) + "[]>";
-      else own = method == "entries" || (method == "from" && t.endsWith("][]")) ? this.pairs(t,on) : this.loose(t,on);
+      else own = method == "entries" || (method == "from" && this.fromMap(m,id)) ? this.pairs(t,on) : this.loose(t,on);
     } else if (body.endsWith("[]") || ["Map","Set"].includes(genericBase(body))) {
       if (["concat"].includes(method)) made = this.unwrapped(signature,on,false);
       if (method == "entries") own = this.pairs(t,on);
@@ -209,6 +209,8 @@ export class ObjectSharing {
     } else if (!["Optional","Result","Promise","Generator","AsyncGenerator","weak","WeakMap","WeakSet"].includes(genericBase(body)) && body != "Console" && !semanticTuple(body)) { made = this.view(signature,false); own = this.view(t,false); }
     if (signature != "") this.checked.files[m].signatures[id] = made; this.convertTo(m,id,own);
   }
+  // Array.from(mapa): sus pares salen del runtime por valor.
+  fromMap(m: number, id: number): boolean { let inputs: number[] = []; for (const edge of this.graph.modules[m].cached.result.ast.nodes[id].edges) if (edge.role == EdgeRole.Args) inputs.push(edge.node); return inputs.length == 1 && genericBase(body0(this.types[m][inputs[0]])) == "Map"; }
   // El contenedor de fuera por valor; dentro de una promesa, lo que trae.
   loose(t: string, on: boolean): string { return genericBase(t) == "Promise" ? "Promise<" + sharedBody(this.view(genericArguments(t)[0],on)) + ">" : sharedBody(this.view(t,on)); }
   // [K, V][] por valor también en cada par.
