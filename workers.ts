@@ -129,7 +129,7 @@ class WorkerLinker {
   }
   run(): IrProject {
     this.classify(); this.collect();
-    for (const use of this.uses) if (use.typeId >= 0) { let seen: number[] = []; const why: string = this.obstacle(use.typeId,seen); if (why != "") this.error(use.source,"E2113: no se puede pasar a otro hilo "+why+"\nayuda: los mensajes se copian: usa números, textos, booleanos, arrays, Map, Set y objetos con esos campos"); }
+    for (const use of this.uses) if (use.typeId >= 0) { let seen: number[] = []; const why: string = this.obstacle(use.typeId,seen); if (why != "") this.error(use.source,this.project.refObjects && why.startsWith("rc<") ? "E2113: no se puede pasar a otro hilo un objeto compartido\nayuda: con --ref-objects solo pasan textos, números y booleanos: envía JSON.stringify(valor) y léelo con JSON.parse<T>(texto)" : "E2113: no se puede pasar a otro hilo "+why+"\nayuda: los mensajes se copian: usa números, textos, booleanos, arrays, Map, Set y objetos con esos campos"); }
     if (this.project.diagnostics.length == 0) { this.match("portSend","workerListen","el mensaje que envía el worker"); this.match("workerSend","portListen","el mensaje que envía el programa"); this.match("workerStart","workerData","workerData"); }
     return this.project;
   }
