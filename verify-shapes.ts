@@ -48,6 +48,8 @@ export function irAssignable(project: constRef<IrProject>, from: number, to: num
     if (b.kind == "tuple" && (a.kind != "tuple" || a.arguments.length != b.arguments.length)) return false;
     for (let at: number = 0; at < a.arguments.length; at = at+1) if (!irAssignable(project,a.arguments[at],b.arguments[b.kind == "tuple" ? at : 0],depth+1)) return false; return true;
   }
+  // Dog | Cat donde se pide Animal: vale si cada alternativa cumple la interfaz.
+  if (a.kind == "sum" && ["interface","intersection"].includes(b.kind)) { for (const choice of a.arguments) if (!irAssignable(project,choice,to,depth+1)) return false; return a.arguments.length > 0; }
   if (["interface","intersection"].includes(b.kind)) {
     for (let field: number = 0; field < b.names.length; field = field+1) { let found: boolean = false;
       for (let source: number = 0; source < a.names.length; source = source+1) if (a.names[source] == b.names[field] && irAssignable(project,a.fields[source],b.fields[field],depth+1)) found = true;
