@@ -1004,7 +1004,7 @@ export class IrLowering {
     }
     if (kind == NodeKind.SpreadElement) {
       const source: number = bindingChild(n,EdgeRole.Expression); const plain: string = memoryValue(this.resolved(this.checked.files[this.module].types[source])); const value: number = this.expression(source);
-      return plain == "string" || ["Generator","Set","Map"].includes(genericBase(plain)) ? this.runtime("!Array.from",typeId,[this.readValue(value,id)],id,["runtime","read"]) : value;
+      return plain == "string" || ["Generator","Set","Map"].includes(genericBase(plain)) ? (this.refs && this.sharedKind(typeId) ? this.convert(this.runtime("!Array.from",this.result.typeDefinitions[typeId].arguments[0],[this.readValue(this.unshared(value,id),id)],id,["runtime","read"]),typeId,id) : this.runtime("!Array.from",typeId,[this.readValue(value,id)],id,["runtime","read"])) : value;
     }
     if (kind == NodeKind.ArrayLiteralExpression || kind == NodeKind.ObjectLiteralExpression) return this.shapeConstruct(id,typeId);
     if (kind == NodeKind.AwaitExpression) return this.awaitValue(id,bindingChild(n,EdgeRole.Operand),typeId);
@@ -1488,7 +1488,7 @@ export class IrLowering {
       if (this.preparedCall == id) value = this.preparedArguments[operands.length];
       else if (intrinsic != "" && this.result.typeDefinitions[this.typeId(this.checked.files[callingModule].types[e.node],e.node)].resource && [NodeKind.IdentifierExpression,NodeKind.MemberExpression,NodeKind.IndexExpression].includes(this.kindOf(e.node))) value = this.emit("borrow",this.typeId("constRef<"+this.resolved(this.checked.files[callingModule].types[e.node])+">",e.node),[],this.rootPlace(e.node),-1,"constRef",e.node);
       else if (position < formals.length && !formals[position].startsWith("...")) value = this.argumentValue(e.node,formals[position]);
-      else value = this.expression(e.node);
+      else { value = this.expression(e.node); if (intrinsic != "" && this.kindOf(e.node) == NodeKind.SpreadElement) value = this.unshared(value,e.node); }
       operands.push(value); spread.push(this.kindOf(e.node) == NodeKind.SpreadElement);
     }
     if (callee >= 0 || callable >= 0) {
@@ -1882,6 +1882,8 @@ export class IrLowering {
     return this.emit(name == "move" ? "move" : "borrow",typeId,[],p,-1,name,id);
   }
   runtime(name: string, typeId: number, operands: number[], id: number, effects: string[]): number {
+    // Math.max(...lista): la lista compartida se lee por dentro.
+    if (this.refs && name.startsWith("!Math.")) { let plain: number[] = []; for (const value of operands) plain.push(this.unshared(value,id)); operands = plain; }
     let parameters: number[] = []; for (const value of operands) parameters.push(this.valueType(value));
     let contract: number = -1;
     for (let at: number = 0; at < this.result.runtimeContracts.length; at = at+1) if (this.result.runtimeContracts[at].name == name && this.result.runtimeContracts[at].returns == typeId && irSameNumbers(this.result.runtimeContracts[at].parameters,parameters)) contract = at;
