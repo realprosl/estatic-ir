@@ -767,7 +767,7 @@ export class IrLowering {
     if (a.kind == "Optional" && b.kind != "Optional") { this.implementation(a.arguments[0],to,id); return true; }
     if (b.kind == "Optional" && a.kind != "Optional") { this.implementation(from,b.arguments[0],id); return true; }
     if (a.kind == "sum") { for (const part of a.arguments) if (b.kind != "sum" || !b.arguments.includes(part)) this.implementation(part,to,id); return true; }
-    if (b.kind == "sum") { for (const part of b.arguments) if (part != from && irAssignable(this.result,from,part,0)) this.implementation(from,part,id); return true; }
+    if (b.kind == "sum") { const body: number = held.includes(a.kind) ? a.arguments[0] : from; for (const part of b.arguments) if (part != from && irAssignable(this.result,body,this.sharedKind(part) ? this.result.typeDefinitions[part].arguments[0] : part,0)) this.implementation(from,part,id); return true; }
     if (a.kind == "record") { for (let at: number = 0; at < a.fields.length && at < b.fields.length; at = at+1) this.implementation(a.fields[at],b.fields[at],id); return true; }
     for (let at: number = 0; at < a.arguments.length && at < b.arguments.length; at = at+1) if (a.kind == "function" && at < a.arguments.length-1) this.implementation(b.arguments[at],a.arguments[at],id); else this.implementation(a.arguments[a.kind == "function" ? a.arguments.length-1 : at],b.arguments[a.kind == "function" ? b.arguments.length-1 : at],id);
     return true;

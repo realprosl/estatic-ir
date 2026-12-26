@@ -32,7 +32,8 @@ export class ObjectSharing {
   attributeOf(module: number, id: number, name: AttributeKind): string { return this.graph.modules[module].cached.result.ast.nodes[id].get(name); }
   childOf(module: number, id: number, role: EdgeRole): number { for (const edge of this.graph.modules[module].cached.result.ast.nodes[id].edges) if (edge.role == role) return edge.node; return -1; }
   view(text: string, on: boolean): string {
-    if (text == "" || text.startsWith("!") || text.startsWith("@") || text.startsWith("$") || text.startsWith("class:") || primitiveType(text)) return text;
+    if (text == "" || text.startsWith("!") || text.startsWith("class:") || primitiveType(text)) return text;
+    if ((text.startsWith("@") || text.startsWith("$")) && text.indexOf("[]",0) < 0 && text.indexOf("#",0) < 0 && text.indexOf("<",0) < 0 && text.indexOf("|",0) < 0) return text;
     const found: Optional<string> = on ? this.known.get(text) : this.plain.get(text); if (found.isPresent()) return found.value();
     const result: string = this.build(text,on); if (on) this.known.set(text,result); else this.plain.set(text,result); return result;
   }
@@ -44,8 +45,9 @@ export class ObjectSharing {
     if (held == "ptr" || held == "constPtr") return held + "<" + sharedBody(this.view(inner(text),on)) + ">";
     if (held != "") return held + "<" + this.view(inner(text),on) + ">";
     if (functionClose(text) >= 0) { let parameters: string[] = []; for (const parameter of functionParams(text)) parameters.push(parameter.startsWith("...") ? "..." + this.view(parameter.slice(3,parameter.length),on) : this.view(parameter,on)); return "(" + parameters.join(",") + ")=>" + this.view(functionReturn(text),on); }
-    if (splitTypes(text,"|").length > 1) { if (literalType(text)) return text; return joinTypes(this.views(splitTypes(text,"|"),on),"|"); }
+    if (splitTypes(text,"|").length > 1) { let literals: boolean = true; for (const part of splitTypes(text,"|")) if (!literalType(part)) literals = false; if (literals) return text; return joinTypes(this.views(splitTypes(text,"|"),on),"|"); }
     if (splitTypes(text,"&").length > 1) { let parts: string[] = []; let any: boolean = on; for (const part of this.views(splitTypes(text,"&"),on)) { if (sharedMode(part)) any = true; parts.push(sharedBody(part)); } return any ? "rc<" + parts.join("&") + ">" : parts.join("&"); }
+    if (literalType(text)) return text;
     if (text.endsWith("[]")) return this.wrap(aggregate(this.view(semanticElement(text),on)) + "[]",on);
     if (fixedArraySize(text) >= 0) return this.wrap(aggregate(this.view(fixedArrayElement(text),on)) + "[" + numberToString(fixedArraySize(text)) + "]",on);
     if (semanticTuple(text)) {
