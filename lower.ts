@@ -54,7 +54,7 @@ function usesNull(graph: constRef<ModuleGraph>, binding: constRef<BindingResult>
 export class IrLowering {
   // El programa tiene módulos con --ref-objects: sus tipos llegan ya como rc (share.ts).
   refs: boolean; seenPairs: Set<string>;
-  sharedSymbols: Set<number>; scopedSymbols: Set<number>; eventInputs: number[]; eventOutputs: number[]; interfaceFrom: number[]; interfaceTo: number[]; sharedFrom: number[]; sharedTo: number[];
+  sharedSymbols: Set<number>; scopedSymbols: Set<number>; openGenerators: number[]; eventInputs: number[]; eventOutputs: number[]; interfaceFrom: number[]; interfaceTo: number[]; sharedFrom: number[]; sharedTo: number[];
   dispatchInterfaces: number[]; dispatchNames: string[]; dispatchSignatures: number[];
   contextFrom: string[]; contextTo: string[];
   graph: ModuleGraph; binding: BindingResult; checked: CheckResult; result: IrProject; resourceIndex: ResourceFields; typeIndex: Map<string,number>;
@@ -78,7 +78,7 @@ export class IrLowering {
   argumentSymbols: number[]; argumentValues: number[];
   functionModules: number[]; functionNodes: number[]; globalSymbols: number[]; orderState: number[];
   constructor(graph: ModuleGraph, binding: BindingResult, checked: CheckResult) {
-    this.eventInputs = []; this.eventOutputs = []; this.refs = usesRefObjects(graph); this.seenPairs = new Set<string>(); this.sharedSymbols = new Set<number>(); this.scopedSymbols = new Set<number>(); for (const capture of checked.captures) { if (["shared","scoped"].includes(capture.mode)) this.sharedSymbols.add(capture.symbol); if (capture.mode == "scoped") this.scopedSymbols.add(capture.symbol); } this.interfaceFrom = []; this.interfaceTo = []; this.sharedFrom = []; this.sharedTo = []; this.dispatchInterfaces = []; this.dispatchNames = []; this.dispatchSignatures = [];
+    this.openGenerators = []; this.eventInputs = []; this.eventOutputs = []; this.refs = usesRefObjects(graph); this.seenPairs = new Set<string>(); this.sharedSymbols = new Set<number>(); this.scopedSymbols = new Set<number>(); for (const capture of checked.captures) { if (["shared","scoped"].includes(capture.mode)) this.sharedSymbols.add(capture.symbol); if (capture.mode == "scoped") this.scopedSymbols.add(capture.symbol); } this.interfaceFrom = []; this.interfaceTo = []; this.sharedFrom = []; this.sharedTo = []; this.dispatchInterfaces = []; this.dispatchNames = []; this.dispatchSignatures = [];
     this.contextFrom = []; this.contextTo = [];
     this.graph = graph; claimGraph(this.graph); this.binding = binding; this.checked = checked; this.result = new IrProject(); this.result.refObjects = this.refs; this.resourceIndex = new ResourceFields(); this.typeIndex = new Map<string,number>(); this.result.nulls = usesNull(graph,binding); this.jsonText = ""; this.jsonAt = 0; this.jsonEscapes = false;
     this.nodeOffsets = []; this.sourceIndex = []; this.sources = []; this.receiverSymbols = []; this.symbolByIdentity = new Map<string,number>();
@@ -416,7 +416,8 @@ export class IrLowering {
     if (n.kind == NodeKind.AssignmentExpression || n.kind == NodeKind.CompoundAssignmentExpression) return this.assignmentPlace(id);
     if (this.chainCall(id)) return this.chainedPlace(id);
     // r["k"] de un Map y o?.x no son places: se guarda el valor en un temporal (estatic_ts#524).
-    const loose: boolean = this.mapIndex(id) || this.restIndex(id) || (n.kind == NodeKind.MemberExpression && n.get(AttributeKind.Optional) == "true" && !this.optionalActive.includes(id));
+    const step: boolean = n.kind == NodeKind.MemberExpression && genericBase(memoryValue(this.resolved(this.checked.files[this.module].types[bindingChild(n,EdgeRole.Object)]))) == "IteratorResult";
+    const loose: boolean = step || this.mapIndex(id) || this.restIndex(id) || (n.kind == NodeKind.MemberExpression && n.get(AttributeKind.Optional) == "true" && !this.optionalActive.includes(id));
     if (!loose && (n.kind == NodeKind.IdentifierExpression || n.kind == NodeKind.IndexExpression || n.kind == NodeKind.MemberExpression)) {
       const bound: number = this.reference(id);
       if (!(bound >= 0 && ["FunctionDeclaration","ClassDeclaration","UnionDeclaration","EnumDeclaration","builtin","builtin-type"].includes(this.binding.symbols[bound].kind))) return this.rootPlace(id);
@@ -641,6 +642,8 @@ export class IrLowering {
   }
   exitBlock(at: number, id: number): number { const block: number = this.newBlock(id); this.result.functions[this.currentFunction].blocks[block].region = this.tries[at].outer; return block; }
   leaveReturn(value: number, id: number): void {
+    // return desde un for…of: los generadores que se estaban recorriendo quedan terminados.
+    for (const container of this.openGenerators) this.endGenerator(container,id);
     const at: number = this.crossed("return"); if (at < 0) { this.cleanup(0,id); this.terminate("return",value,[],id); return; }
     let frame: rc<IrTryFrame> = this.tries[at];
     if (value >= 0) {
@@ -2179,7 +2182,7 @@ export class IrLowering {
     this.block = body; this.freshCell(target,"",id); this.emit("store",-1,[this.optionalPayload(slot,id)],target,-1,"",id); this.cleanupScopes.push(new IrCleanupScope()); this.track(target);
     this.breakTargets.push(end); this.continueTargets.push(test); this.breakDepths.push(this.cleanupScopes.length-1); this.continueDepths.push(this.cleanupScopes.length-1);
     this.statement(bindingChild(n,EdgeRole.Body)); if (this.open()) { this.cleanup(this.cleanupScopes.length-1,id); this.terminate("jump",-1,[test],id); }
-    this.cleanupScopes.pop(); this.breakTargets.pop(); this.continueTargets.pop(); this.breakDepths.pop(); this.continueDepths.pop(); this.block = end; this.closeGenerator(source,container,id);
+    this.cleanupScopes.pop(); this.breakTargets.pop(); this.continueTargets.pop(); this.breakDepths.pop(); this.continueDepths.pop(); this.block = end;
   }
   iteration(id: number): void {
     const n = this.node(id); const binding: number = bindingChild(n,EdgeRole.Binding); const source: number = bindingChild(n,n.kind == NodeKind.ForOfStatement ? EdgeRole.Iterable : EdgeRole.Target);
@@ -2196,12 +2199,15 @@ export class IrLowering {
     this.block = body; let value: number = this.emit("iterNext",yielded,[cursor],-1,-1,awaited ? "take" : "read",id); if (awaited) value = this.suspendTask(id,value,this.refs ? this.result.typeDefinitions[yielded].arguments[0] : bindingType); if (this.refs) value = this.convert(value,bindingType,id);
     this.freshCell(target,"",id); this.emit("store",-1,[value],target,-1,"",id); this.cleanupScopes.push(new IrCleanupScope()); this.track(target);
     this.breakTargets.push(end); this.continueTargets.push(test); this.breakDepths.push(this.cleanupScopes.length-1); this.continueDepths.push(this.cleanupScopes.length-1);
-    this.statement(bindingChild(n,EdgeRole.Body)); if (this.open()) { this.cleanup(this.cleanupScopes.length-1,id); this.terminate("jump",-1,[test],id); }
-    this.cleanupScopes.pop(); this.breakTargets.pop(); this.continueTargets.pop(); this.breakDepths.pop(); this.continueDepths.pop(); this.block = end; this.closeGenerator(source,container,id);
+    const kept: boolean = this.keptGenerator(source); if (kept) this.openGenerators.push(container);
+    this.statement(bindingChild(n,EdgeRole.Body)); if (kept) this.openGenerators.pop(); if (this.open()) { this.cleanup(this.cleanupScopes.length-1,id); this.terminate("jump",-1,[test],id); }
+    this.cleanupScopes.pop(); this.breakTargets.pop(); this.continueTargets.pop(); this.breakDepths.pop(); this.continueDepths.pop(); this.block = end; if (kept) this.endGenerator(container,id);
   }
   // Al salir de un for…of con break, el generador guardado en una variable queda terminado, como en JavaScript.
-  closeGenerator(source: number, container: number, id: number): void {
-    if (![NodeKind.IdentifierExpression,NodeKind.MemberExpression,NodeKind.IndexExpression].includes(this.kindOf(source)) || !["Generator","AsyncGenerator"].includes(genericBase(memoryValue(this.resolved(this.checked.files[this.module].types[source]))))) return;
+  keptGenerator(source: number): boolean {
+    return !(![NodeKind.IdentifierExpression,NodeKind.MemberExpression,NodeKind.IndexExpression].includes(this.kindOf(source)) || !["Generator","AsyncGenerator"].includes(genericBase(memoryValue(this.resolved(this.checked.files[this.module].types[source])))));
+  }
+  endGenerator(container: number, id: number): void {
     this.runtime("Generator.close",this.typeId("void",id),[this.emit("borrow",this.typeId("constRef<"+this.result.types[this.result.functions[this.currentFunction].places[container].typeId]+">",id),[],container,-1,"constRef",id)],id,["runtime","opaque"]);
   }
   staticFields(id: number, collect: boolean): void {
