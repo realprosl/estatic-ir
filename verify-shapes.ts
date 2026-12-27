@@ -78,7 +78,7 @@ function refAssignable(project: constRef<IrProject>, from: number, to: number, d
   if (heldA) return irAssignable(project,a.arguments[0],to,depth+1) ? 1 : 0;
   if (heldB) return irAssignable(project,from,b.arguments[0],depth+1) ? 1 : 0;
   if (a.kind == "record" && b.kind == "record" && a.symbolId == b.symbolId) return 1;
-  if (a.kind == b.kind && ["Map","Set","Promise","Generator","AsyncGenerator"].includes(a.kind) && a.arguments.length == b.arguments.length) { for (let at: number = 0; at < a.arguments.length; at = at+1) if (!irAssignable(project,a.arguments[at],b.arguments[at],depth+1)) return 0; return 1; }
+  if (a.kind == b.kind && ["Map","Set","WeakMap","WeakSet","Promise","Generator","AsyncGenerator"].includes(a.kind) && a.arguments.length == b.arguments.length) { for (let at: number = 0; at < a.arguments.length; at = at+1) if (!irAssignable(project,a.arguments[at],b.arguments[at],depth+1)) return 0; return 1; }
   return -1;
 }
 export function irConstantIndex(f: constRef<IrFunction>, value: number): number {

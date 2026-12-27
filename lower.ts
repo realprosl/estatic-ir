@@ -2418,7 +2418,7 @@ export class IrLowering {
         // #195: el préstamo mutable del receptor se toma después de evaluar los
         // argumentos (this.lista.push(this.metodoQueMuta()) no choca).
         mutatedPlace = this.unwrappedPlace(receiver,this.typeId(receiverType,id)); mutatedType = receiverType; effects.push("mutate");
-        if (this.refs) { let still: boolean = !["sort","reverse","fill"].includes(name); for (const e of n.edges) if (e.role == EdgeRole.Args && !this.quiet(e.node)) still = false; if (!still) mutatedPlace = this.held(mutatedPlace,id); }
+        if (this.refs) { let still: boolean = !["sort","reverse","fill"].includes(name) && !(["WeakMap","WeakSet"].includes(genericBase(receiverType)) && ["set","add"].includes(name)); for (const e of n.edges) if (e.role == EdgeRole.Args && !this.quiet(e.node)) still = false; if (!still) mutatedPlace = this.held(mutatedPlace,id); }
       } else if (receiverType == "Console") {
         // console no tiene estado: el receptor se evalúa, pero no es un argumento.
         this.expression(receiver);
@@ -2445,6 +2445,7 @@ export class IrLowering {
     const base: string = receiverType.startsWith("!") ? receiverType : genericBase(memoryValue(receiverType)) != "" ? genericBase(memoryValue(receiverType)) : receiverType.endsWith("[]") ? "array" : receiverType;
     // sort, reverse y fill devuelven el mismo array, no otro.
     if (this.refs && base == "array" && ["sort","reverse","fill"].includes(name) && mutatedPlace >= 0) { const same: number = this.holder(mutatedPlace,id); if (same >= 0) { this.runtime(base+"."+name,this.typeId("void",id),operands,id,effects); return same; } }
+    if (this.refs && ["WeakMap","WeakSet"].includes(base) && ["set","add"].includes(name) && mutatedPlace >= 0 && this.result.types[typeId] != "void") { const same: number = this.holder(mutatedPlace,id); if (same >= 0) { this.runtime("weakcoll."+name,this.typeId("void",id),operands,id,effects); return same; } }
     if (["WeakMap","WeakSet"].includes(base)) return this.runtime("weakcoll."+(name == "delete" ? "remove" : name),typeId,operands,id,effects);
     return this.runtime((bytesType(receiverType) ? "bytes" : base)+"."+name,typeId,operands,id,effects);
   }

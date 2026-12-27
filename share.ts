@@ -60,7 +60,7 @@ export class ObjectSharing {
       return ["ClassDeclaration","InterfaceDeclaration"].includes(s.kind) ? this.wrap(own,on || this.on(s.module)) : own;
     }
     if (base == "weak") return "weak<" + sharedBody(this.view(genericArguments(text)[0],on)) + ">";
-    if (base == "WeakMap" || base == "WeakSet") { let parts: string[] = this.views(genericArguments(text),on); parts[0] = sharedBody(parts[0]); return base + "<" + parts.join(",") + ">"; }
+    if (base == "WeakMap" || base == "WeakSet") { let parts: string[] = this.views(genericArguments(text),on); if (!on) parts[0] = sharedBody(parts[0]); return this.wrap(base + "<" + parts.join(",") + ">",on); }
     if (base == "variant") { const parts: string[] = genericArguments(text); return "variant<" + this.view(parts[0],on) + "," + parts[1] + ">"; }
     if (base != "") return this.wrap(base + "<" + this.views(genericArguments(text),on).join(",") + ">",on && ["Map","Set"].includes(base));
     return this.wrap(text,on && bytesType(text) && text != "DataView");
@@ -192,7 +192,7 @@ export class ObjectSharing {
   // ya compartido (map devuelve un vector<Ref> recién hecho, que pasa a ser un rc).
   builtin(m: number, id: number, on: boolean): void {
     const t: string = this.types[m][id]; const signature: string = this.checked.files[m].signatures[id]; const target: number = this.binding.files[m].valueTargets[id]; const receiver: string = this.checked.files[m].receivers[id]; const method: string = this.attributeOf(m,id,AttributeKind.Method);
-    if (body0(receiver).endsWith("[]") || ["Map","Set"].includes(genericBase(body0(receiver)))) { const object: number = this.childOf(m,id,EdgeRole.Object); if (object >= 0 && !this.sameView(m,object)) on = !on; }
+    if (body0(receiver).endsWith("[]") || ["Map","Set","WeakMap","WeakSet"].includes(genericBase(body0(receiver)))) { const object: number = this.childOf(m,id,EdgeRole.Object); if (object >= 0 && !this.sameView(m,object)) on = !on; }
     const shared: string = this.view(t,on); let made: string = this.view(signature,on); let own: string = shared; const body: string = body0(receiver);
     if (this.kindOf(m,id) == NodeKind.CallExpression) {
       const name: string = target >= 0 ? this.binding.symbols[target].name : "";
