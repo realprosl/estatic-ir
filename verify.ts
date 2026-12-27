@@ -10,7 +10,7 @@ import { IrTypeFacts } from "./borrows";
 import { irOperation, irOperationProblem } from "./operations";
 import { verifyBorrowRoutes } from "./verify-borrows";
 import { irPlacePaths, irInitialPlace } from "./verify-memory";
-import { irAssignable, irElement, verifyShapeInstruction } from "./verify-shapes";
+import { irClassOf, irAssignable, irElement, verifyShapeInstruction } from "./verify-shapes";
 
 // Fuera de instruction(): un array literal se construye en cada evaluación.
 const shapeOps: string[] = ["aggregate","record","property","extractIndex","emptyRecord","collection","isPresent","unwrap","typeTag","typeTest","iterator","iterHasNext","iterNext","some","result","variant"];
@@ -42,6 +42,8 @@ export class IrVerifier {
     }
     return false;
   }
+  // Una interfaz, o una clase con métodos redefinidos (--inheritance).
+  dispatching(id: number): boolean { return ["interface","intersection"].includes(this.project.typeDefinitions[id].kind) || (this.project.refObjects && this.project.typeDefinitions[id].kind == "record"); }
   typeId(id: number): boolean { return id >= 0 && id < this.project.types.length; }
   value(f: constRef<IrFunction>, id: number): boolean { return id >= 0 && id < f.values.length; }
   operandType(f: constRef<IrFunction>, id: number): string { return this.value(f,id) && this.typeId(f.values[id]) ? this.project.types[f.values[id]] : "!invalid"; }
@@ -142,7 +144,7 @@ export class IrVerifier {
       if (!this.typeId(i.signature) || this.project.typeDefinitions[i.signature].kind != "function" || i.operands.length == 0 || !this.value(f,i.operands[0])) this.error(i.source,"Dispatch de interfaz sin firma/receptor");
       else {
         const signature = this.project.typeDefinitions[i.signature]; const receiver = this.project.typeDefinitions[f.values[i.operands[0]]];
-        if ((receiver.kind != "ref" && !(this.project.refObjects && receiver.kind == "rc")) || receiver.arguments.length != 1 || !this.typeId(receiver.arguments[0]) || !["interface","intersection"].includes(this.project.typeDefinitions[receiver.arguments[0]].kind)) this.error(i.source,"Receptor de interfaz inválido");
+        if ((receiver.kind != "ref" && !(this.project.refObjects && receiver.kind == "rc")) || receiver.arguments.length != 1 || !this.typeId(receiver.arguments[0]) || !this.dispatching(receiver.arguments[0])) this.error(i.source,"Receptor de interfaz inválido");
         else for (const concrete of this.project.typeDefinitions[receiver.arguments[0]].variants) {
           let found: boolean = false;
           for (const d of this.project.dispatches) if (d.interfaceType == receiver.arguments[0] && d.concreteType == concrete && d.name == i.text && d.signature == i.signature) found = true;
@@ -405,10 +407,10 @@ export class IrVerifier {
       if (!this.typeId(d.interfaceType) || !this.typeId(d.concreteType) || !this.typeId(d.signature) || (d.callee) < 0 || d.callee >= this.project.functions.length) this.error(source,"Identidad de dispatch inválida");
       else {
         const target = this.project.functions[d.callee]; const signature = this.project.typeDefinitions[d.signature];
-        if (!["interface","intersection"].includes(this.project.typeDefinitions[d.interfaceType].kind) || !this.project.typeDefinitions[d.interfaceType].variants.includes(d.concreteType) || signature.kind != "function" || target.parameterTypes.length != signature.arguments.length || !this.typeId(target.receiverType) || target.parameterTypes[0] != target.receiverType) this.error(source,"Contrato de dispatch inválido");
+        if (!this.dispatching(d.interfaceType) || !this.project.typeDefinitions[d.interfaceType].variants.includes(d.concreteType) || signature.kind != "function" || (target.parameterTypes.length != signature.arguments.length && this.project.typeDefinitions[d.interfaceType].kind != "record") || !this.typeId(target.receiverType) || target.parameterTypes[0] != target.receiverType) this.error(source,"Contrato de dispatch inválido");
         else {
-          if ((this.project.typeDefinitions[target.receiverType].kind != "ref" && !(this.project.refObjects && this.project.typeDefinitions[target.receiverType].kind == "rc")) || this.project.typeDefinitions[target.receiverType].arguments[0] != d.concreteType || !irAssignable(this.project,target.returns,signature.arguments[signature.arguments.length-1],0)) this.error(source,"Destino de dispatch incompatible");
-          for (let at: number = 1; at < target.parameterTypes.length; at = at+1) if (!irAssignable(this.project,signature.arguments[at-1],target.parameterTypes[at],0)) this.error(source,"Parámetro de dispatch incompatible");
+          if ((this.project.typeDefinitions[target.receiverType].kind != "ref" && !(this.project.refObjects && this.project.typeDefinitions[target.receiverType].kind == "rc")) || !irClassOf(this.project,d.concreteType,this.project.typeDefinitions[target.receiverType].arguments[0]) || !irAssignable(this.project,target.returns,signature.arguments[signature.arguments.length-1],0)) this.error(source,"Destino de dispatch incompatible");
+          for (let at: number = 1; at < target.parameterTypes.length; at = at+1) if (at >= signature.arguments.length) { if (this.project.typeDefinitions[target.parameterTypes[at]].kind != "Optional") this.error(source,"Parámetro de dispatch incompatible"); } else if (!irAssignable(this.project,signature.arguments[at-1],target.parameterTypes[at],0)) this.error(source,"Parámetro de dispatch incompatible");
         }
       }
     }

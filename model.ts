@@ -96,6 +96,8 @@ export class IrDispatch {
 // Logical shapes only: no target layout, C++ spelling or ABI decisions.
 export class IrType {
   methods: string[]; methodTypes: number[];
+  // En una clase con --inheritance: discriminatorType es su padre, variants las clases concretas que
+  // puede tener el objeto (ella y sus hijas) y tag "abstract" si no se puede crear.
   variants: number[]; tag: string; discriminator: string; discriminatorType: number; discriminatorValue: string;
   numericKind: string; bits: number; isSigned: boolean;
   kind: string; arguments: number[]; fields: number[]; names: string[]; symbolId: string; resource: boolean; length: number;
