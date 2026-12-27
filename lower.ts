@@ -5,7 +5,7 @@ import { ModuleGraph, claimGraph, workerLibrary } from "../modules/index";
 import { linkWorkers } from "./workers";
 import { shareObjects, usesRefObjects } from "./share";
 import { BindingResult, bindingChild } from "../binder/index";
-import { awaitReturned, ClassTree, tupleRest, bytesType, typedArrayElement, CheckResult, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
+import { semanticArray, literalTypeText, awaitReturned, ClassTree, tupleRest, bytesType, typedArrayElement, CheckResult, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
 import { AstNode, NodeKind, EdgeRole, AttributeKind, nodeKindName, operatorMethodNames } from "../parser/index";
 import { irNumericWidth, irNumericKind, irNumericSigned } from "./type-traits";
 import { finishBorrows } from "./borrows";
@@ -120,6 +120,24 @@ export class IrLowering {
   resolved(text: string): string {
     for (let at: number = this.contextFrom.length-1; at >= 0; at = at-1) text = replaceType(text,this.contextFrom[at],this.contextTo[at]);
     if (this.currentFunction >= 0) for (let at: number = 0; at < this.result.functions[this.currentFunction].substitutionFrom.length; at = at+1) text = replaceType(text,this.result.functions[this.currentFunction].substitutionFrom[at],this.result.functions[this.currentFunction].substitutionTo[at]);
+    return this.checked.keyed ? this.settleKeys(text,0) : text;
+  }
+  // T[K] ($at<T,K>) y keyof T de una función o clase genérica, en esta instancia.
+  settleKeys(text: string, id: number): string {
+    for (const word of ["keyof<","$at<"]) {
+      let at: number = text.lastIndexOf(word);
+      while (at >= 0) {
+        const open: number = at + word.length; let depth: number = 1; let end: number = open; while (end < text.length && depth > 0) { const c: string = text.charAt(end); if (c == "<") depth = depth + 1; else if (c == ">" && text.charAt(end - 1) != "=") depth = depth - 1; end = end + 1; }
+        const parts: string[] = splitTypes(text.slice(open,end - 1),","); const inner: string = parts[0]; let found: string = "";
+        if (inner.indexOf("@",0) < 0 && (parts.length < 2 || parts[1].indexOf("@",0) < 0)) {
+          const shape = this.result.typeDefinitions[this.typeId(memoryValue(inner),id)]; let kinds: string[] = [];
+          if (word == "keyof<") { for (const name of shape.names) kinds.push(literalTypeText("string",name)); }
+          else for (const key of splitTypes(parts[1],"|")) for (let field: number = 0; field < shape.names.length; field = field + 1) if (shape.names[field] == literalValue(key) && !kinds.includes(this.result.types[shape.fields[field]])) kinds.push(this.result.types[shape.fields[field]]);
+          found = joinTypes(kinds,"|"); if (text.charAt(end) == "[") found = semanticArray(found).slice(0,semanticArray(found).length - 2); text = text.slice(0,at) + found + text.slice(end,text.length);
+        }
+        at = at > 0 ? text.slice(0,at).lastIndexOf(word) : -1;
+      }
+    }
     return text;
   }
   resourceKind(text: string): boolean {
@@ -314,7 +332,11 @@ export class IrLowering {
       }
       if (n.kind == NodeKind.IndexExpression && this.restKey(id) != "") { const parentType: number = this.result.functions[this.currentFunction].places[base].typeId; let field: number = -1; for (let at: number = 0; at < this.result.typeDefinitions[parentType].names.length; at = at+1) if (this.result.typeDefinitions[parentType].names[at] == this.restKey(id)) field = at; return this.projection(base,"field",typeId,-1,field,id); }
       if (n.kind == NodeKind.IndexExpression && this.refs && (holder.kind == "array" || holder.kind == "fixedArray") && holder.arguments[0] != typeId) return this.optionalUnionView(this.projection(base,"index",holder.arguments[0],this.expression(bindingChild(n,EdgeRole.Index)),-1,id),typeId,id);
-      if (n.kind == NodeKind.IndexExpression) return this.projection(base,"index",typeId,this.expression(bindingChild(n,EdgeRole.Index)),-1,id);
+      if (n.kind == NodeKind.IndexExpression) {
+        // o[clave] con clave "a" | "b" o un enum: el campo que toque, que elige el código generado por su nombre.
+        let index: number = this.expression(bindingChild(n,EdgeRole.Index)); if (["interface","record"].includes(holder.kind)) index = this.convert(index,this.typeId("string",id),id);
+        return this.projection(base,"index",typeId,index,-1,id);
+      }
       const name: string = n.get(AttributeKind.Member); const parentType: number = this.result.functions[this.currentFunction].places[base].typeId;
       let field: number = -1; for (let at: number = 0; at < this.result.typeDefinitions[parentType].names.length; at = at+1) if (this.result.typeDefinitions[parentType].names[at] == name) field = at;
       if (field < 0 && this.result.typeDefinitions[parentType].kind == "sum") {
@@ -494,7 +516,12 @@ export class IrLowering {
       // Record<string, V> literal: Map::from([[clave, valor], …]) en orden de escritura.
       const parts: string[] = genericArguments(this.result.types[typeId]); const entry: number = this.typeId("[" + parts[0] + "," + parts[1] + "]",id);
       for (const e of n.edges) if (e.role == EdgeRole.Properties) {
-        const property = this.node(e.node); const key: number = this.emit("constant",this.typeId("string",id),[],-1,-1,property.get(AttributeKind.Key),e.node);
+        const property = this.node(e.node);
+        if (property.kind == NodeKind.SpreadElement) { values.push(this.unshared(this.expression(e.node),e.node)); names.push("spread"); continue; }
+        const keyType: number = this.typeId(parts[0],id); const dynamic: number = bindingChild(property,EdgeRole.Index); let key: number = -1;
+        if (dynamic >= 0) key = this.convert(this.expression(dynamic),keyType,e.node);
+        else if (numericType(parts[0]) || this.result.typeDefinitions[keyType].kind == "enum") key = this.emit("constant",keyType,[],-1,-1,property.get(AttributeKind.Key),e.node);
+        else key = this.convert(this.emit("constant",this.typeId("string",id),[],-1,-1,property.get(AttributeKind.Key),e.node),keyType,e.node);
         const value: number = this.convert(this.expression(bindingChild(property,EdgeRole.Value)),this.typeId(parts[1],id),id);
         values.push(this.emit("aggregate",entry,[key,value],-1,-1,"",e.node)); this.setNames(["value","value"]); names.push("value");
       }
@@ -1616,7 +1643,14 @@ export class IrLowering {
           value = this.emit("aggregate",arrayType,items,-1,-1,"",id); this.setNames(names); if (restType != arrayType) value = this.convert(value,restType,id);
         } else {
           const at: number = irIndex(positions,p); const expected: number = this.typeId(formal,id);
-          if (at >= 0) value = this.convert(operands[at],expected,id);
+          const fallback: boolean = callee >= 0 && p < nodes.length && bindingChild(this.graph.modules[owner].cached.result.ast.nodes[nodes[p]],EdgeRole.DefaultValue) >= 0; let slot: number = -1; let join: number = -1;
+          // El argumento puede faltar (x: T | undefined) y el parámetro tiene valor por defecto: se elige al llamar.
+          if (at >= 0 && fallback && this.result.typeDefinitions[this.valueType(operands[at])].kind == "Optional" && this.result.typeDefinitions[expected].kind != "Optional") {
+            const given: number = this.local(-1,this.valueType(operands[at]),false,id); this.emit("store",-1,[operands[at]],given,-1,"",id); this.track(given); slot = this.local(-1,expected,false,id); this.track(slot);
+            const yes: number = this.newBlock(id); const no: number = this.newBlock(id); join = this.newBlock(id); this.terminate("branch",this.optionalPresent(given,id),[yes,no],id);
+            this.block = yes; this.emit("store",-1,[this.convert(this.optionalPayload(given,id),expected,id)],slot,-1,"",id); this.terminate("jump",-1,[join],id); this.block = no;
+          }
+          if (at >= 0 && slot < 0) value = this.convert(operands[at],expected,id);
           else if (callee >= 0 && p < nodes.length && bindingChild(this.graph.modules[owner].cached.result.ast.nodes[nodes[p]],EdgeRole.DefaultValue) >= 0) {
             const previousModule: number = this.module; this.module = owner;
             const context: number = this.contextFrom.length;
@@ -1626,6 +1660,7 @@ export class IrLowering {
             value = this.argumentValue(this.childOf(nodes[p],EdgeRole.DefaultValue),formal); this.receiverOverride = outerReceiver;
             while (this.contextFrom.length > context) { this.contextFrom.pop(); this.contextTo.pop(); }
             this.module = previousModule; value = this.convert(value,expected,id);
+            if (slot >= 0) { this.emit("store",-1,[value],slot,-1,"",id); this.terminate("jump",-1,[join],id); this.block = join; value = this.emit(this.result.typeDefinitions[expected].resource ? "move" : "load",expected,[],slot,-1,"",id); }
           } else if (genericBase(formal) == "Optional") value = this.emit("none",expected,[],-1,-1,"",id);
           else this.fail(id,"Argumento requerido ausente");
         }
@@ -1681,7 +1716,7 @@ export class IrLowering {
     }
     // class Cache<K, V> { map = new Map<K, V>() }: la clave se conoce al usar la clase.
     if (["Map","Set"].includes(genericBase(valueType)) && !["scalar","literal","enum","rc","constRc"].includes(this.result.typeDefinitions[this.typeId(genericArguments(valueType)[0],id)].kind)) this.fail(id,"una clave de Map o Set tiene que ser un valor primitivo, un enum o un rc<T>, no '"+genericArguments(valueType)[0]+"'");
-    if (["Map","Set"].includes(genericBase(valueType))) { let sources: number[] = []; for (const e of this.node(id).edges) if (e.role == EdgeRole.Args) sources.push(this.refs ? this.collectionSource(this.expression(e.node),valueId,e.node) : this.entriesOf(e.node,valueType)); return this.emit("collection",valueId,sources,-1,-1,"",id); }
+    if (["Map","Set"].includes(genericBase(valueType))) { let sources: number[] = []; for (const e of this.node(id).edges) if (e.role == EdgeRole.Args) sources.push(this.refs ? this.collectionSource(this.expression(e.node),valueId,e.node) : this.entriesOf(e.node,valueType)); return this.emit("collection",valueId,sources,-1,-1,this.attributeOf(id,AttributeKind.Form) == "record" ? "record" : "",id); }
     if (nominal < 0) { this.fail(id,"Construcción sin tipo nominal"); return -1; }
     const owner = this.binding.symbols[nominal]; const declaration = this.graph.modules[owner.module].cached.result.ast.nodes[owner.node];
     let actuals: number[] = []; let positions: number[] = [];
