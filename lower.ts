@@ -514,7 +514,7 @@ export class IrLowering {
     const n = this.node(id); let values: number[] = []; let names: string[] = [];
     if (n.kind == NodeKind.ObjectLiteralExpression && this.result.typeDefinitions[typeId].kind == "Map") {
       // Record<string, V> literal: Map::from([[clave, valor], …]) en orden de escritura.
-      const parts: string[] = genericArguments(this.result.types[typeId]); const entry: number = this.typeId("[" + parts[0] + "," + parts[1] + "]",id);
+      const parts: string[] = genericArguments(this.result.types[typeId]); const entry: number = this.typeId("[" + parts[0] + "," + parts[1] + "]",id); let spreads: boolean = false; for (const e of n.edges) if (this.kindOf(e.node) == NodeKind.SpreadElement) spreads = true;
       for (const e of n.edges) if (e.role == EdgeRole.Properties) {
         const property = this.node(e.node);
         if (property.kind == NodeKind.SpreadElement) { values.push(this.unshared(this.expression(e.node),e.node)); names.push("spread"); continue; }
@@ -523,7 +523,7 @@ export class IrLowering {
         else if (numericType(parts[0]) || this.result.typeDefinitions[keyType].kind == "enum") key = this.emit("constant",keyType,[],-1,-1,property.get(AttributeKind.Key),e.node);
         else key = this.convert(this.emit("constant",this.typeId("string",id),[],-1,-1,property.get(AttributeKind.Key),e.node),keyType,e.node);
         const value: number = this.convert(this.expression(bindingChild(property,EdgeRole.Value)),this.typeId(parts[1],id),id);
-        values.push(this.emit("aggregate",entry,[key,value],-1,-1,"",e.node)); this.setNames(["value","value"]); names.push("value");
+        const pair: number = this.emit("aggregate",entry,[key,value],-1,-1,"",e.node); this.setNames(["value","value"]); values.push(spreads ? this.unshared(pair,e.node) : pair); names.push("value");
       }
       const entries: number = this.emit("aggregate",this.typeId("[" + parts[0] + "," + parts[1] + "][]",id),values,-1,-1,"",id); this.setNames(names);
       return this.emit("collection",typeId,[entries],-1,-1,"record",id);
