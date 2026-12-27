@@ -10,7 +10,7 @@ import { IrTypeFacts } from "./borrows";
 import { irOperation, irOperationProblem } from "./operations";
 import { verifyBorrowRoutes } from "./verify-borrows";
 import { irPlacePaths, irInitialPlace } from "./verify-memory";
-import { irAssignable, irElement, verifyShapeInstruction } from "./verify-shapes";
+import { irClassOf, irAssignable, irElement, verifyShapeInstruction } from "./verify-shapes";
 
 // Fuera de instruction(): un array literal se construye en cada evaluación.
 const shapeOps: string[] = ["aggregate","record","property","extractIndex","emptyRecord","collection","isPresent","unwrap","typeTag","typeTest","iterator","iterHasNext","iterNext","some","result","variant"];
@@ -42,6 +42,8 @@ export class IrVerifier {
     }
     return false;
   }
+  // Una interfaz, o una clase con métodos redefinidos (--inheritance).
+  dispatching(id: number): boolean { return ["interface","intersection"].includes(this.project.typeDefinitions[id].kind) || (this.project.refObjects && this.project.typeDefinitions[id].kind == "record"); }
   typeId(id: number): boolean { return id >= 0 && id < this.project.types.length; }
   value(f: constRef<IrFunction>, id: number): boolean { return id >= 0 && id < f.values.length; }
   operandType(f: constRef<IrFunction>, id: number): string { return this.value(f,id) && this.typeId(f.values[id]) ? this.project.types[f.values[id]] : "!invalid"; }
@@ -136,13 +138,13 @@ export class IrVerifier {
       if ((i.callee) < 0 || i.callee >= this.project.functions.length) this.error(i.source,"Closure sin destino");
       else { const target = this.project.functions[i.callee];
         if (target.signature != this.project.types[i.typeId] || i.operands.length != target.captureTypes.length || !hasResult) this.error(i.source,"Entorno de closure incompatible");
-        for (let at: number = 0; at < i.operands.length && at < target.captureTypes.length; at = at+1) if (this.value(f,i.operands[at])) { const actual: number = f.values[i.operands[at]]; const shape = this.project.typeDefinitions[actual]; if (target.captureModes[at] == "reference" ? shape.kind != "ref" || shape.arguments[0] != target.captureTypes[at] : actual != target.captureTypes[at]) this.error(i.source,"Tipo de captura incompatible"); }
+        for (let at: number = 0; at < i.operands.length && at < target.captureTypes.length; at = at+1) if (this.value(f,i.operands[at])) { const actual: number = f.values[i.operands[at]]; const shape = this.project.typeDefinitions[actual]; if (target.captureModes[at] != "value" ? shape.kind != "ref" || shape.arguments[0] != target.captureTypes[at] : actual != target.captureTypes[at]) this.error(i.source,"Tipo de captura incompatible"); }
       }
     } else if (i.op == "interfaceCall") {
       if (!this.typeId(i.signature) || this.project.typeDefinitions[i.signature].kind != "function" || i.operands.length == 0 || !this.value(f,i.operands[0])) this.error(i.source,"Dispatch de interfaz sin firma/receptor");
       else {
         const signature = this.project.typeDefinitions[i.signature]; const receiver = this.project.typeDefinitions[f.values[i.operands[0]]];
-        if (receiver.kind != "ref" || receiver.arguments.length != 1 || !this.typeId(receiver.arguments[0]) || !["interface","intersection"].includes(this.project.typeDefinitions[receiver.arguments[0]].kind)) this.error(i.source,"Receptor de interfaz inválido");
+        if ((receiver.kind != "ref" && !(this.project.refObjects && receiver.kind == "rc")) || receiver.arguments.length != 1 || !this.typeId(receiver.arguments[0]) || !this.dispatching(receiver.arguments[0])) this.error(i.source,"Receptor de interfaz inválido");
         else for (const concrete of this.project.typeDefinitions[receiver.arguments[0]].variants) {
           let found: boolean = false;
           for (const d of this.project.dispatches) if (d.interfaceType == receiver.arguments[0] && d.concreteType == concrete && d.name == i.text && d.signature == i.signature) found = true;
@@ -318,7 +320,7 @@ export class IrVerifier {
         if (f.blocks[b].instructions[at].place >= 0 && (f.blocks[b].instructions[at].place) < f.places.length) {
           let root: number = f.blocks[b].instructions[at].place; let steps: number = 0;
           while (f.places[root].base >= 0 && (f.places[root].base) < root && steps < f.places.length) { if (f.places[root].index >= 0) this.use(f,f.places[root].index,b,at,f.blocks[b].instructions[at].source); root = f.places[root].base; steps = steps+1; }
-          if (f.blocks[b].instructions[at].op != "dropRemaining" && f.blocks[b].instructions[at].op != "store" && this.facts[b].reachable && this.slots[f.blocks[b].instructions[at].place] >= 0 && !initialized[this.slots[f.blocks[b].instructions[at].place]]) this.error(f.blocks[b].instructions[at].source,"Load de place sin inicializar en todas las rutas");
+          if (f.blocks[b].instructions[at].op != "dropRemaining" && f.blocks[b].instructions[at].op != "store" && f.blocks[b].instructions[at].op != "cell" && f.blocks[b].instructions[at].op != "share" && this.facts[b].reachable && this.slots[f.blocks[b].instructions[at].place] >= 0 && !initialized[this.slots[f.blocks[b].instructions[at].place]]) this.error(f.blocks[b].instructions[at].source,"Load de place sin inicializar en todas las rutas");
           if (f.blocks[b].instructions[at].op == "store" || f.blocks[b].instructions[at].op == "move" || f.blocks[b].instructions[at].op == "dropRemaining") this.updateInitialization(f,f.blocks[b].instructions[at],initialized);
         }
       }
@@ -405,10 +407,10 @@ export class IrVerifier {
       if (!this.typeId(d.interfaceType) || !this.typeId(d.concreteType) || !this.typeId(d.signature) || (d.callee) < 0 || d.callee >= this.project.functions.length) this.error(source,"Identidad de dispatch inválida");
       else {
         const target = this.project.functions[d.callee]; const signature = this.project.typeDefinitions[d.signature];
-        if (!["interface","intersection"].includes(this.project.typeDefinitions[d.interfaceType].kind) || !this.project.typeDefinitions[d.interfaceType].variants.includes(d.concreteType) || signature.kind != "function" || target.parameterTypes.length != signature.arguments.length || !this.typeId(target.receiverType) || target.parameterTypes[0] != target.receiverType) this.error(source,"Contrato de dispatch inválido");
+        if (!this.dispatching(d.interfaceType) || !this.project.typeDefinitions[d.interfaceType].variants.includes(d.concreteType) || signature.kind != "function" || (target.parameterTypes.length != signature.arguments.length && this.project.typeDefinitions[d.interfaceType].kind != "record") || !this.typeId(target.receiverType) || target.parameterTypes[0] != target.receiverType) this.error(source,"Contrato de dispatch inválido");
         else {
-          if (this.project.typeDefinitions[target.receiverType].kind != "ref" || this.project.typeDefinitions[target.receiverType].arguments[0] != d.concreteType || !irAssignable(this.project,target.returns,signature.arguments[signature.arguments.length-1],0)) this.error(source,"Destino de dispatch incompatible");
-          for (let at: number = 1; at < target.parameterTypes.length; at = at+1) if (!irAssignable(this.project,signature.arguments[at-1],target.parameterTypes[at],0)) this.error(source,"Parámetro de dispatch incompatible");
+          if ((this.project.typeDefinitions[target.receiverType].kind != "ref" && !(this.project.refObjects && this.project.typeDefinitions[target.receiverType].kind == "rc")) || !irClassOf(this.project,d.concreteType,this.project.typeDefinitions[target.receiverType].arguments[0]) || !irAssignable(this.project,target.returns,signature.arguments[signature.arguments.length-1],0)) this.error(source,"Destino de dispatch incompatible");
+          for (let at: number = 1; at < target.parameterTypes.length; at = at+1) if (at >= signature.arguments.length) { if (this.project.typeDefinitions[target.parameterTypes[at]].kind != "Optional") this.error(source,"Parámetro de dispatch incompatible"); } else if (!irAssignable(this.project,signature.arguments[at-1],target.parameterTypes[at],0)) this.error(source,"Parámetro de dispatch incompatible");
         }
       }
     }
@@ -452,12 +454,12 @@ function unescapeField(text: string): string {
 }
 function issueLine(kind: string, issue: constRef<IrIssue>): string {
   const s = issue.source;
-  return [kind,escapeField(issue.code),escapeField(issue.message),escapeField(s.moduleId),escapeField(s.sourceHash),escapeField(s.file),numberToString(s.node),numberToString(s.start),numberToString(s.end),escapeField(s.generatedId),numberToString(s.generatedStart),numberToString(s.generatedEnd)].join("\t");
+  return [kind,escapeField(issue.code),escapeField(issue.message),escapeField(s.moduleId),escapeField(s.sourceHash),escapeField(s.file),numberToString(s.node),numberToString(s.start),numberToString(s.end),escapeField(s.generatedId),numberToString(s.generatedStart),numberToString(s.generatedEnd),escapeField(issue.symbol)].join("\t");
 }
 function parseIssueLine(line: string): IrIssue {
   const f: string[] = line.split("\t");
-  if (f.length != 12) return new IrIssue("IR_INVALID","Incidencia de verificación ilegible",new IrSource("","","",-1,0,0));
+  if (f.length != 13) return new IrIssue("IR_INVALID","Incidencia de verificación ilegible",new IrSource("","","",-1,0,0));
   let source: rc<IrSource> = new IrSource(unescapeField(f[3]),unescapeField(f[4]),unescapeField(f[5]),parseInt(f[6]),parseInt(f[7]),parseInt(f[8]));
   source.generatedId = unescapeField(f[9]); source.generatedStart = parseInt(f[10]); source.generatedEnd = parseInt(f[11]);
-  return new IrIssue(unescapeField(f[1]),unescapeField(f[2]),source);
+  return new IrIssue(unescapeField(f[1]),unescapeField(f[2]),source,unescapeField(f[12]));
 }

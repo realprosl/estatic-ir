@@ -63,8 +63,9 @@ export class IrModule {
   constructor(id: string, sourceHash: string, file: string, initializer: number) { this.id = id; this.sourceHash = sourceHash; this.file = file; this.initializer = initializer; this.finalizer = -1; }
 }
 export class IrIssue {
-  code: string; message: string; source: rc<IrSource>;
-  constructor(code: string, message: string, source: rc<IrSource>) { this.code = code; this.message = message; this.source = source; }
+  // symbol: la variable prestada, si el problema es un préstamo.
+  code: string; message: string; source: rc<IrSource>; symbol: string;
+  constructor(code: string, message: string, source: rc<IrSource>, symbol: string = "") { this.code = code; this.message = message; this.source = source; this.symbol = symbol; }
 }
 // Punto de entrada de un hilo (#445): `new Worker("file")` ejecuta estos inicializadores.
 export class IrWorker {
@@ -72,13 +73,16 @@ export class IrWorker {
   constructor(file: string) { this.file = file; this.initializationOrder = []; this.finalizationOrder = []; }
 }
 export class IrProject {
+  // Algún módulo usa --ref-objects (#534). En ets-ir-2 lo dice la anotación "refObjects", con sus clases.
+  refObjects: boolean;
   workers: IrWorker[];
   dispatches: IrDispatch[];
   effectContracts: IrEffectContract[]; annotations: IrAnnotation[];
   runtimeContracts: IrRuntimeContract[];
   typeDefinitions: rc<IrType>[]; finalizationOrder: number[];
   types: string[]; modules: IrModule[]; globals: rc<IrPlace>[]; functions: rc<IrFunction>[]; initializationOrder: number[]; entry: number; diagnostics: IrIssue[]; success: boolean;
-  constructor() { this.workers = []; this.dispatches = []; this.effectContracts = []; this.annotations = []; this.runtimeContracts = []; this.typeDefinitions = []; this.finalizationOrder = []; this.types = []; this.modules = []; this.globals = []; this.functions = []; this.initializationOrder = []; this.entry = -1; this.diagnostics = []; this.success = false; }
+  nulls: boolean; // el programa distingue null de undefined
+  constructor() { this.refObjects = false; this.nulls = false; this.workers = []; this.dispatches = []; this.effectContracts = []; this.annotations = []; this.runtimeContracts = []; this.typeDefinitions = []; this.finalizationOrder = []; this.types = []; this.modules = []; this.globals = []; this.functions = []; this.initializationOrder = []; this.entry = -1; this.diagnostics = []; this.success = false; }
 }
 
 // Concrete method identities for structural interface dispatch, resolved by the producer.
@@ -92,6 +96,8 @@ export class IrDispatch {
 // Logical shapes only: no target layout, C++ spelling or ABI decisions.
 export class IrType {
   methods: string[]; methodTypes: number[];
+  // En una clase con --inheritance: discriminatorType es su padre, variants las clases concretas que
+  // puede tener el objeto (ella y sus hijas) y tag "abstract" si no se puede crear.
   variants: number[]; tag: string; discriminator: string; discriminatorType: number; discriminatorValue: string;
   numericKind: string; bits: number; isSigned: boolean;
   kind: string; arguments: number[]; fields: number[]; names: string[]; symbolId: string; resource: boolean; length: number;

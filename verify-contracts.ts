@@ -68,12 +68,12 @@ export function verifyFunctionContracts(project: constRef<IrProject>, f: constRe
   let issues: IrIssue[] = [];
   if (f.receiverType != -1) {
     if (f.receiverType < 0 || f.receiverType >= project.types.length || f.parameterTypes.length == 0 || f.parameterTypes[0] != f.receiverType) issues.push(new IrIssue("IR_INVALID","Tipo/parámetro de receptor incompatible",f.source));
-    else if (!["ref","constRef"].includes(project.typeDefinitions[f.receiverType].kind)) issues.push(new IrIssue("IR_INVALID","Modo de receptor incompatible",f.source));
+    else if (!["ref","constRef"].includes(project.typeDefinitions[f.receiverType].kind) && !(project.refObjects && project.typeDefinitions[f.receiverType].kind == "rc")) issues.push(new IrIssue("IR_INVALID","Modo de receptor incompatible",f.source));
   }
   if (f.captureSymbols.length != f.captureTypes.length || f.captureModes.length != f.captureTypes.length) issues.push(new IrIssue("IR_INVALID","Tablas de capturas incompatibles",f.source));
   for (let at: number = 0; at < f.captureTypes.length; at = at+1) {
     if ((f.captureTypes[at]) < 0 || f.captureTypes[at] >= project.types.length) issues.push(new IrIssue("IR_INVALID","Tipo de captura inexistente",f.source));
-    if (at < f.captureModes.length && !["value","reference"].includes(f.captureModes[at])) issues.push(new IrIssue("IR_INVALID","Modo de captura inválido",f.source));
+    if (at < f.captureModes.length && !["value","reference","shared"].includes(f.captureModes[at])) issues.push(new IrIssue("IR_INVALID","Modo de captura inválido",f.source));
   }
   let values: number[] = []; let places: number[] = [];
   for (const value of f.frameValues) { if (!f.asynchronous || value < 0 || value >= f.values.length || values.includes(value)) issues.push(new IrIssue("IR_INVALID","Valor de frame inválido/duplicado",f.source)); values.push(value); }

@@ -25,6 +25,9 @@ class AutoRef {
   }
   shape(id: number): rc<IrType> { return this.project.typeDefinitions[id]; }
   kind(id: number): string { return id >= 0 ? this.shape(id).kind : ""; }
+  // Con --ref-objects un mismo sitio se ve con tipos distintos (rc<Dog> y rc<Animal>): lo que lleva
+  // referencias dentro se copia, que solo cuesta contarlas.
+  counted(id: number): boolean { for (const t of this.reach(id,false)) if (["rc","constRc","weak","function","interface"].includes(this.kind(t))) return true; return false; }
   // readonly T[] y T[] son el mismo almacén.
   plain(id: number): number { let at: number = id; while (at >= 0 && this.shape(at).kind == "readonly") at = this.shape(at).arguments[0]; return at; }
   parts(id: number): number[] { const s: rc<IrType> = this.shape(id); return [...s.arguments,...s.fields,...s.variants]; }
@@ -139,7 +142,7 @@ class AutoRef {
     for (let k: number = 0; k < this.project.functions.length; k = k+1) {
       const f: rc<IrFunction> = this.project.functions[k]; if (this.fixed.has(k) || f.source.file.startsWith(this.runtime)) continue; let any: boolean = false;
       for (let p: number = 0; p < f.parameterTypes.length; p = p+1) {
-        const t: number = f.parameterTypes[p]; if (copyWeight(this.project,t,0) == 0 || !reader.reads(k,p)) continue;
+        const t: number = f.parameterTypes[p]; if (this.project.refObjects && this.counted(t)) continue; if (copyWeight(this.project,t,0) == 0 || !reader.reads(k,p)) continue;
         if (!this.readOnly(f,reader.parameterPlace(f,p)) || this.reaches(k,this.plain(t))) continue;
         if (!any && this.annotated(f,["cpp_native","cpp_drogon","cppgen","dlexport"])) break;
         lent.add(this.key(k,p)); any = true;

@@ -1,11 +1,18 @@
 import { IrProject, IrFunction, IrInstruction } from "./model";
 import { numericType, primitiveType, splitTypes, typedArrayElement } from "../checker/index";
+// ¿Es `concrete` esa clase o una hija suya? El padre de una clase está en su discriminatorType.
+export function irClassOf(project: constRef<IrProject>, concrete: number, owner: number): boolean {
+  let at: number = concrete; let steps: number = 0;
+  while (at >= 0 && at < project.typeDefinitions.length && steps < 64) { if (at == owner) return true; if (project.typeDefinitions[at].kind != "record") return false; at = project.typeDefinitions[at].discriminatorType; steps = steps+1; }
+  return false;
+}
 export function irAssignable(project: constRef<IrProject>, from: number, to: number, depth: number): boolean {
   if (from < 0 || to < 0 || from >= project.types.length || to >= project.types.length || depth > 64) return false;
   if (from == to) return true;
   // #236: a never solo se llega en código inalcanzable (lo comprobó el checker).
   if (project.types[to] == "never" || project.types[from] == "never") return true;
   const a = project.typeDefinitions[from]; const b = project.typeDefinitions[to];
+  if (project.refObjects) { const known: number = refAssignable(project,from,to,depth); if (known >= 0) return known == 1; }
   // Borrow widening preserves the exact pointee; it must never erase constness.
   if (["ref","constRef"].includes(b.kind)) return a.kind == "ref" && b.kind == "constRef" && a.arguments.length == 1 && b.arguments.length == 1 && a.arguments[0] == b.arguments[0];
   if (numericType(project.types[from]) && numericType(project.types[to])) return true;
@@ -47,6 +54,8 @@ export function irAssignable(project: constRef<IrProject>, from: number, to: num
     if (b.kind == "tuple" && (a.kind != "tuple" || a.arguments.length != b.arguments.length)) return false;
     for (let at: number = 0; at < a.arguments.length; at = at+1) if (!irAssignable(project,a.arguments[at],b.arguments[b.kind == "tuple" ? at : 0],depth+1)) return false; return true;
   }
+  // Dog | Cat donde se pide Animal: vale si cada alternativa cumple la interfaz.
+  if (a.kind == "sum" && ["interface","intersection"].includes(b.kind)) { for (const choice of a.arguments) if (!irAssignable(project,choice,to,depth+1)) return false; return a.arguments.length > 0; }
   if (["interface","intersection"].includes(b.kind)) {
     for (let field: number = 0; field < b.names.length; field = field+1) { let found: boolean = false;
       for (let source: number = 0; source < a.names.length; source = source+1) if (a.names[source] == b.names[field] && irAssignable(project,a.fields[source],b.fields[field],depth+1)) found = true;
@@ -55,6 +64,22 @@ export function irAssignable(project: constRef<IrProject>, from: number, to: num
     } return true;
   }
   return false;
+}
+// --ref-objects: 1 si vale, 0 si no, -1 si lo decide la regla de siempre.
+const objectKinds: string[] = ["record","interface","intersection","variant"];
+function refAssignable(project: constRef<IrProject>, from: number, to: number, depth: number): number {
+  const a = project.typeDefinitions[from]; const b = project.typeDefinitions[to]; const heldA: boolean = ["rc","constRc"].includes(a.kind); const heldB: boolean = ["rc","constRc"].includes(b.kind);
+  if (heldA && heldB) {
+    // El checker ya comprobó que un objeto encaja en el otro tipo; mirarlo aquí no acabaría en los recursivos.
+    if (objectKinds.includes(project.typeDefinitions[a.arguments[0]].kind) && objectKinds.includes(project.typeDefinitions[b.arguments[0]].kind)) return 1;
+    return irAssignable(project,a.arguments[0],b.arguments[0],depth+1) ? 1 : 0;
+  }
+  if (["sum","Optional","weak","ref","constRef"].includes(heldA ? b.kind : a.kind) || (!heldA && ["sum","Optional","ref","constRef"].includes(b.kind))) return -1;
+  if (heldA) return irAssignable(project,a.arguments[0],to,depth+1) ? 1 : 0;
+  if (heldB) return irAssignable(project,from,b.arguments[0],depth+1) ? 1 : 0;
+  if (a.kind == "record" && b.kind == "record" && a.symbolId == b.symbolId) return 1;
+  if (a.kind == b.kind && ["Map","Set","Promise","Generator","AsyncGenerator"].includes(a.kind) && a.arguments.length == b.arguments.length) { for (let at: number = 0; at < a.arguments.length; at = at+1) if (!irAssignable(project,a.arguments[at],b.arguments[at],depth+1)) return 0; return 1; }
+  return -1;
 }
 export function irConstantIndex(f: constRef<IrFunction>, value: number): number {
   // Por índice: for-of copiaría cada instrucción (operandos, efectos...).
