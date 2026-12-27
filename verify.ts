@@ -401,6 +401,8 @@ export class IrVerifier {
     }
     let dispatchKeys: string[] = [];
     for (const d of this.project.dispatches) {
+      // Los métodos que un any llama por su nombre: no pasan por ninguna interfaz.
+      if (this.typeId(d.interfaceType) && this.project.typeDefinitions[d.interfaceType].kind == "any") { if (d.callee < 0 || d.callee >= this.project.functions.length || !this.typeId(d.concreteType)) this.error(new IrSource("","","",-1,0,0),"Método de any inválido"); continue; }
       const key: string = numberToString(d.interfaceType)+":"+numberToString(d.concreteType)+":"+d.name+":"+numberToString(d.signature);
       if (dispatchKeys.includes(key)) this.error(new IrSource("","","",-1,0,0),"Dispatch duplicado"); dispatchKeys.push(key);
       const source: rc<IrSource> = new IrSource("","","",-1,0,0);
