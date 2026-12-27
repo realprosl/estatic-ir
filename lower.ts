@@ -11,7 +11,7 @@ import { irNumericWidth, irNumericKind, irNumericSigned } from "./type-traits";
 import { finishBorrows } from "./borrows";
 import { preserveContracts } from "./contracts";
 import { verifyIr } from "./verify";
-import { irAssignable } from "./verify-shapes";
+import { irAssignable, irClassOf } from "./verify-shapes";
 import { inferIntegers } from "./integers";
 import { directCalls } from "./direct-calls";
 import { moveLastUses } from "./last-use";
@@ -177,7 +177,8 @@ export class IrLowering {
         const base: number = this.typeId(parent,id); this.result.typeDefinitions[index].discriminatorType = base; this.classTypes.push(index); this.result.typeDefinitions[index].kind = kind;
         // El padre se está construyendo (tiene un campo de esta clase): los campos, cuando acabe.
         if (!this.laidOut.has(base)) this.waiting.push(index); else this.childFields(index,id);
-      } else for (let field: number = 0; field < this.binding.symbols.length; field = field+1) {
+      } else if (kind == "record" && this.graph.modules[owner.module].inheritance) this.classFields(index,id);
+      else for (let field: number = 0; field < this.binding.symbols.length; field = field+1) {
         const member = this.binding.symbols[field];
         if (member.module != owner.module || (member.scope) < 0 || this.binding.scopes[member.scope].node != owner.node || !["ClassField","InterfaceField"].includes(member.kind)) continue;
         const fieldNode = this.graph.modules[member.module].cached.result.ast.nodes[member.node]; if (fieldNode.get(AttributeKind.IsStatic) == "true") continue;
@@ -213,16 +214,20 @@ export class IrLowering {
   }
   // Los campos de una hija: los del padre, en su orden, y después los suyos.
   childFields(index: number, id: number): void {
-    const text: string = this.result.types[index]; const sid: number = canonicalSymbol(text); const owner = this.binding.symbols[sid]; const base: number = this.result.typeDefinitions[index].discriminatorType; const arguments: string[] = genericArguments(text);
-    let names: string[] = this.result.typeDefinitions[base].names; let fields: number[] = this.result.typeDefinitions[base].fields; let tokens: string[] = [];
+    const base: number = this.result.typeDefinitions[index].discriminatorType; this.result.typeDefinitions[index].names = this.result.typeDefinitions[base].names; this.result.typeDefinitions[index].fields = this.result.typeDefinitions[base].fields;
+    this.classFields(index,id); this.finishLayout(index,id);
+  }
+  // Primero las propiedades del constructor, como en el objeto de JavaScript.
+  classFields(index: number, id: number): void { this.addFields(index,true,id); this.addFields(index,false,id); }
+  addFields(index: number, properties: boolean, id: number): void {
+    const text: string = this.result.types[index]; const owner = this.binding.symbols[canonicalSymbol(text)]; const arguments: string[] = genericArguments(text); let tokens: string[] = [];
     for (const e of this.graph.modules[owner.module].cached.result.ast.nodes[owner.node].edges) if (e.role == EdgeRole.TypeParameters) tokens.push("@"+numberToString(this.binding.files[owner.module].declarations[e.node]));
     for (let field: number = 0; field < this.binding.symbols.length; field = field+1) {
-      const member = this.binding.symbols[field]; if (member.module != owner.module || (member.scope) < 0 || this.binding.scopes[member.scope].node != owner.node || member.kind != "ClassField" || names.includes(member.name)) continue;
+      const member = this.binding.symbols[field]; if (member.module != owner.module || (member.scope) < 0 || this.binding.scopes[member.scope].node != owner.node || member.kind != "ClassField" || (this.graph.modules[member.module].cached.result.ast.nodes[member.node].kind == NodeKind.Parameter) != properties || this.result.typeDefinitions[index].names.includes(member.name)) continue;
       if (this.graph.modules[member.module].cached.result.ast.nodes[member.node].get(AttributeKind.IsStatic) == "true") continue;
       let value: string = this.checked.symbolTypes[field]; for (let at: number = 0; at < tokens.length && at < arguments.length; at = at+1) value = replaceType(value,tokens[at],arguments[at]);
-      names.push(member.name); fields.push(this.typeId(value,id));
+      this.result.typeDefinitions[index].names.push(member.name); { const fieldType: number = this.typeId(value,id); this.result.typeDefinitions[index].fields.push(fieldType); }
     }
-    this.result.typeDefinitions[index].names = names; this.result.typeDefinitions[index].fields = fields; this.finishLayout(index,id);
   }
   finishLayout(index: number, id: number): void {
     this.laidOut.add(index); const waiting: number[] = this.waiting; this.waiting = [];
@@ -1844,6 +1849,8 @@ export class IrLowering {
       this.implementation(expected,actual,id); const seen: number = this.local(-1,expected,false,id); this.track(seen);
       this.emit("store",-1,[this.emit("convert",expected,[this.emit("load",actual,[],p,-1,"",id)],-1,-1,"",id)],seen,-1,"",id); return seen;
     }
+    // u: Animal | string, tras instanceof Dog: la alternativa Animal, vista como Dog.
+    if (this.tree.any && shape.kind == "sum" && !shape.arguments.includes(expected) && this.sharedKind(expected)) for (const part of shape.arguments) if (this.sharedKind(part) && irClassOf(this.result,this.result.typeDefinitions[expected].arguments[0],this.result.typeDefinitions[part].arguments[0])) return this.projection(this.projection(p,"checkedView",part,-1,-1,id),"checkedView",expected,-1,-1,id);
     if (["union","sum"].includes(shape.kind)) return shape.arguments.includes(expected) ? this.projection(p,"checkedView",expected,-1,-1,id) : p;
     if (shape.kind == "interface" && shape.methods.length > 0 && this.result.typeDefinitions[expected].kind == "record") return this.projection(p,"checkedView",expected,-1,-1,id);
     if (shape.kind != "Optional" || shape.arguments.length != 1) return p;
@@ -2105,6 +2112,8 @@ export class IrLowering {
   }
   memberValue(id: number, typeId: number): number {
     const n = this.node(id); const symbol: number = this.checked.files[this.module].members[id];
+    // Shape.compare como valor: un método static es una función.
+    if (symbol >= 0 && this.binding.symbols[symbol].kind == "ClassMethod" && this.graph.modules[this.binding.symbols[symbol].module].cached.result.ast.nodes[this.binding.symbols[symbol].node].get(AttributeKind.IsStatic) == "true") return this.closureValue(this.binding.symbols[symbol].module,this.binding.symbols[symbol].node,this.result.types[typeId],id);
     if (symbol >= 0 && this.binding.symbols[symbol].kind == "EnumMember") {
       const member = this.binding.symbols[symbol]; const declaration = this.graph.modules[member.module].cached.result.ast.nodes[member.node];
       const value = this.graph.modules[member.module].cached.result.ast.nodes[bindingChild(declaration,EdgeRole.Value)];
