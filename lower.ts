@@ -517,7 +517,7 @@ export class IrLowering {
       const parts: string[] = genericArguments(this.result.types[typeId]); const entry: number = this.typeId("[" + parts[0] + "," + parts[1] + "]",id); let spreads: boolean = false; for (const e of n.edges) if (this.kindOf(e.node) == NodeKind.SpreadElement) spreads = true;
       for (const e of n.edges) if (e.role == EdgeRole.Properties) {
         const property = this.node(e.node);
-        if (property.kind == NodeKind.SpreadElement) { values.push(this.unshared(this.expression(e.node),e.node)); names.push("spread"); continue; }
+        if (property.kind == NodeKind.SpreadElement) { values.push(this.convert(this.unshared(this.expression(e.node),e.node),this.typeId("[" + parts[0] + "," + parts[1] + "][]",id),e.node)); names.push("spread"); continue; }
         const keyType: number = this.typeId(parts[0],id); const dynamic: number = bindingChild(property,EdgeRole.Index); let key: number = -1;
         if (dynamic >= 0) key = this.convert(this.expression(dynamic),keyType,e.node);
         else if (numericType(parts[0]) || this.result.typeDefinitions[keyType].kind == "enum") key = this.emit("constant",keyType,[],-1,-1,property.get(AttributeKind.Key),e.node);
@@ -2168,7 +2168,7 @@ export class IrLowering {
       if (declaration.get(AttributeKind.Generator) == "true" && declaration.get(AttributeKind.IsStatic) != "true") this.retainOwner(receiver,id);
       return this.call(id,typeId,declaration.get(AttributeKind.IsStatic) == "true" ? -1 : this.unwrappedPlace(receiver,this.typeId(memoryValue(this.resolved(this.checked.files[this.module].receivers[id])),id)));
     }
-    const receiverType: string = memoryValue(this.resolved(this.checked.files[this.module].receivers[id])); let name: string = n.get(AttributeKind.Method);
+    let receiverType: string = memoryValue(this.resolved(this.checked.files[this.module].receivers[id])); if (literalType(receiverType)) receiverType = literalKind(receiverType); let name: string = n.get(AttributeKind.Method);
     // m?.[i]: sin contar desde el final si i es negativo, como at.
     if (n.get(AttributeKind.Form) == "index") name = genericBase(receiverType) == "Map" ? "get" : "item";
     if (["keys","values","entries"].includes(name) && ["Map","Set"].includes(genericBase(receiverType)) && this.result.typeDefinitions[typeId].kind == "Generator") {
@@ -2251,7 +2251,7 @@ export class IrLowering {
     if (receiver == "Request" && ["method","path","rawQuery","body"].includes(name)) return this.runtime("Request.property."+name,typeId,[this.expression(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
     // #334: con un receptor constRef<string> / ref<T[]> el tipo llega sin
     // desenvolver; se mira el tipo del valor, como en las llamadas a métodos.
-    const valueReceiver: string = memoryValue(receiver);
+    const valueReceiver: string = literalType(memoryValue(receiver)) ? literalKind(memoryValue(receiver)) : memoryValue(receiver);
     if (genericBase(valueReceiver) == "IteratorResult") return this.runtime("IteratorResult."+name,typeId,[this.expression(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
     if (bytesType(valueReceiver) && (name == "byteLength" || name == "length")) return this.runtime("bytes."+name,typeId,[this.bytesReceiver(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
     if (valueReceiver == "symbol" && name == "description") return this.runtime("symbol.description",typeId,[this.expression(bindingChild(n,EdgeRole.Object))],id,["runtime","read"]);
