@@ -2513,8 +2513,8 @@ export class IrLowering {
     let next: number[] = seen; next.push(id); for (const part of shape.arguments) if (this.reachesObject(part,next)) return true; return false;
   }
   // return p() en una función async, con p una promesa: el checker le puso tipo al await que la espera.
-  awaitedReturns(): void {
-    for (let m: number = 0; m < this.graph.modules.length && m < this.checked.files.length; m = m + 1) {
+  awaitedReturns(m: number): void {
+    {
       const count: number = this.graph.modules[m].cached.result.ast.nodes.length;
       for (let id: number = 0; id < count && id < this.checked.files[m].types.length; id = id + 1) {
         const n: rc<AstNode> = this.graph.modules[m].cached.result.ast.nodes[id]; if (n.kind != NodeKind.ReturnStatement && n.kind != NodeKind.ArrowFunctionExpression) continue;
@@ -2533,7 +2533,7 @@ export class IrLowering {
       const source: rc<IrSource> = new IrSource("","",this.graph.entry,-1,0,0); this.result.diagnostics.push(new IrIssue("IR_INPUT","Se requiere un proyecto comprobado sin diagnósticos de una misma carga",source)); return this.result;
     }
     // #200: los operadores de clase se bajan como la llamada al método que resolvió el checker.
-    this.operatorCalls(); this.awaitedReturns();
+    this.operatorCalls();
     let nodeCount: number = 0; for (const m of this.graph.modules) { this.nodeOffsets.push(nodeCount); nodeCount = nodeCount+m.cached.result.ast.nodes.length; }
     for (let at: number = 0; at < nodeCount; at = at+1) { this.sourceIndex.push(-1); this.receiverSymbols.push(-1); }
     for (let sid: number = 0; sid < this.binding.symbols.length; sid = sid+1) {
@@ -2563,6 +2563,7 @@ export class IrLowering {
         for (const e of ast.nodes[id].edges) if ((e.node) < 0 || e.node >= ast.nodes.length) valid = false;
         if (!valid) { { const pendingPush = new IrIssue("IR_INPUT","Identidad de entrada inválida",this.source(id)); this.result.diagnostics.push(pendingPush); } return this.result; }
       }
+      this.awaitedReturns(m);
       // Preserve source annotations in ets-ir-2, including imported modules.
       // Read AST indices and values before mutating IR collections: the bootstrap
       // borrow checker does not permit overlapping AST views and result writes.
