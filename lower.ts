@@ -2480,10 +2480,16 @@ export class IrLowering {
       const count: number = this.graph.modules[m].cached.result.ast.nodes.length;
       for (let id: number = 0; id < count && id < this.checked.files[m].members.length; id = id + 1) {
         const kind: NodeKind = this.graph.modules[m].cached.result.ast.nodes[id].kind;
-        if (kind != NodeKind.BinaryExpression && kind != NodeKind.UnaryExpression && kind != NodeKind.IndexExpression && kind != NodeKind.AssignmentExpression) continue;
+        if (kind != NodeKind.BinaryExpression && kind != NodeKind.UnaryExpression && kind != NodeKind.IndexExpression && kind != NodeKind.AssignmentExpression && kind != NodeKind.MemberExpression) continue;
         const sid: number = this.checked.files[m].members[id];
-        if (sid < 0 || sid >= this.binding.symbols.length || !operatorMethodNames().includes(this.binding.symbols[sid].name)) continue;
+        if (sid < 0 || sid >= this.binding.symbols.length) continue; const called: string = this.binding.symbols[sid].name; const accessor: boolean = called.startsWith("get ") || called.startsWith("set ");
+        if (!accessor && (kind == NodeKind.MemberExpression || !operatorMethodNames().includes(called))) continue;
         const n: rc<AstNode> = this.graph.modules[m].cached.result.ast.nodes[id];
+        if (accessor) {
+          if (kind == NodeKind.MemberExpression) rewriteOperatorCall(this.graph,m,id,called,bindingChild(n,EdgeRole.Object),[]);
+          else { const target: rc<AstNode> = this.graph.modules[m].cached.result.ast.nodes[bindingChild(n,EdgeRole.Target)]; rewriteOperatorCall(this.graph,m,id,called,bindingChild(target,EdgeRole.Object),[bindingChild(n,EdgeRole.Value)]); }
+          continue;
+        }
         if (kind == NodeKind.BinaryExpression) rewriteOperatorCall(this.graph,m,id,n.get(AttributeKind.Operator),bindingChild(n,EdgeRole.Left),[bindingChild(n,EdgeRole.Right)]);
         else if (kind == NodeKind.UnaryExpression) rewriteOperatorCall(this.graph,m,id,n.get(AttributeKind.Operator),bindingChild(n,EdgeRole.Operand),[]);
         else if (kind == NodeKind.IndexExpression) rewriteOperatorCall(this.graph,m,id,"[]",bindingChild(n,EdgeRole.Object),[bindingChild(n,EdgeRole.Index)]);
