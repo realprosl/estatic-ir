@@ -12,6 +12,8 @@ export function irAssignable(project: constRef<IrProject>, from: number, to: num
   // #236: a never solo se llega en código inalcanzable (lo comprobó el checker).
   if (project.types[to] == "never" || project.types[from] == "never") return true;
   const a = project.typeDefinitions[from]; const b = project.typeDefinitions[to];
+  // Iterable<T> recibe una lista o una colección (lo comprobó el checker).
+  if (b.kind == "Generator" && b.arguments.length == 1 && ["array","Set","Map","scalar","rc"].includes(a.kind)) return true;
   if (project.refObjects) { const known: number = refAssignable(project,from,to,depth); if (known >= 0) return known == 1; }
   // Borrow widening preserves the exact pointee; it must never erase constness.
   if (["ref","constRef"].includes(b.kind)) return a.kind == "ref" && b.kind == "constRef" && a.arguments.length == 1 && b.arguments.length == 1 && a.arguments[0] == b.arguments[0];
