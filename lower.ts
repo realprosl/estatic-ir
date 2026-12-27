@@ -632,6 +632,7 @@ export class IrLowering {
   }
   // Cada clase del programa que cumple una de esas interfaces vale como ella, y los métodos que se llaman por su nombre se preparan.
   anyPairs(id: number): void {
+    if (!this.typeIndex.has("any")) return;
     const count: number = this.result.typeDefinitions.length;
     for (let i: number = 0; i < this.anyInterfaces.length; i = i+1) {
       const to: number = this.anyInterfaces[i]; const wanted = this.result.typeDefinitions[to]; if (this.refs && wanted.methods.length == 0 && !wanted.variants.includes(to)) this.result.typeDefinitions[to].variants.push(to);
@@ -714,7 +715,7 @@ export class IrLowering {
     const n = this.node(id); const kind: NodeKind = n.kind; const any: number = this.anyId(id); const flag: number = this.typeId("boolean",id);
     if ([NodeKind.MemberExpression,NodeKind.MemberCallExpression,NodeKind.IndexExpression].includes(kind)) {
       const object: number = this.childOf(id,EdgeRole.Object); if (this.reference(id) >= 0) return -2; const receiver: string = this.checked.files[this.module].receivers[id];
-      if (kind == NodeKind.MemberCallExpression && (receiver == "!Array" || receiver == "!Object")) return this.dynamicStatic(id,receiver,typeId); if (kind == NodeKind.MemberCallExpression && receiver == "!JSON") return -2;
+      if (kind == NodeKind.MemberCallExpression && (receiver == "!Array" || receiver == "!Object" || receiver == "!Promise")) return this.dynamicStatic(id,receiver,typeId); if (kind == NodeKind.MemberCallExpression && receiver == "!JSON") return -2;
       if (!this.dyn(object)) return -2; const value: number = this.anyChain(id); return this.result.types[typeId] == "void" ? -1 : this.convert(value,typeId,id);
     }
     if (kind == NodeKind.CallExpression) {
@@ -755,6 +756,7 @@ export class IrLowering {
   // Array.isArray(x), Array.from(x), Object.keys(x)… con x dinámico.
   dynamicStatic(id: number, receiver: string, typeId: number): number {
     let args: number[] = []; let loose: boolean = this.isAny(typeId); for (const e of this.node(id).edges) if (e.role == EdgeRole.Args) { args.push(e.node); if (this.dyn(e.node)) loose = true; } if (!loose || args.length == 0) return -2; const name: string = this.attributeOf(id,AttributeKind.Method); const any: number = this.anyId(id);
+    if (receiver == "!Promise") return ["all","race","any","allSettled","resolve"].includes(name) && this.dyn(args[0]) ? this.convert(this.anyCall(name == "resolve" ? "await" : name,this.typeId("Promise<any>",id),[this.anyValue(args[0])],"",id),typeId,id) : -2;
     if (receiver == "!Array") {
       if (name == "isArray") return this.anyPure("is",typeId,[this.anyValue(args[0])],"array",id);
       let values: number[] = []; for (const arg of args) values.push(this.anyValue(arg)); if (name == "of") return this.convert(this.anyCall("array",any,values,this.spreadShape(id,EdgeRole.Args),id),typeId,id); const list: number = this.anyCall("array",any,[values[0]],"s",id); if (values.length < 2) return this.convert(list,typeId,id);
@@ -1832,6 +1834,8 @@ export class IrLowering {
       if (numericType(name) && values.length == 1) return this.convert(values[0],typeId,id);
       return this.runtime("builtin."+name,typeId,values,id,["runtime","opaque"]);
     } else { this.fail(id,"Llamada sin destino de frontend"); return -1; }
+    // console.log(...lista) con any: los valores, sueltos.
+    if (intrinsic != "" && this.dynamics && this.spreadShape(id,EdgeRole.Args).includes("s")) return this.anyCall("print",typeId,[this.anyCall("array",this.anyId(id),this.anyArguments(id),this.spreadShape(id,EdgeRole.Args),id)],intrinsic,id);
     let operands: number[] = []; let positions: number[] = []; let spread: boolean[] = [];
     const formals: string[] = functionParams(signature); if (n.get(AttributeKind.Callee).startsWith("nativeEmit") || n.get(AttributeKind.Callee) == "nativeListener") this.eventTypes(n.get(AttributeKind.Callee) == "nativeListener",formals,id);
     for (const e of n.edges) if (e.role == EdgeRole.Args) {
