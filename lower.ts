@@ -1715,7 +1715,7 @@ export class IrLowering {
       return this.emit("borrow",typeId,[],p,-1,this.result.typeDefinitions[typeId].kind,id);
     }
     // class Cache<K, V> { map = new Map<K, V>() }: la clave se conoce al usar la clase.
-    if (["Map","Set"].includes(genericBase(valueType)) && !["scalar","literal","enum","rc","constRc"].includes(this.result.typeDefinitions[this.typeId(genericArguments(valueType)[0],id)].kind)) this.fail(id,"una clave de Map o Set tiene que ser un valor primitivo, un enum o un rc<T>, no '"+genericArguments(valueType)[0]+"'");
+    if (["Map","Set"].includes(genericBase(valueType)) && !["scalar","literal","enum","rc","constRc",this.refs ? "function" : "rc"].includes(this.result.typeDefinitions[this.typeId(genericArguments(valueType)[0],id)].kind)) this.fail(id,"una clave de Map o Set tiene que ser un valor primitivo, un enum o un rc<T>, no '"+genericArguments(valueType)[0]+"'");
     if (["Map","Set"].includes(genericBase(valueType))) { let sources: number[] = []; for (const e of this.node(id).edges) if (e.role == EdgeRole.Args) sources.push(this.refs ? this.collectionSource(this.expression(e.node),valueId,e.node) : this.entriesOf(e.node,valueType)); return this.emit("collection",valueId,sources,-1,-1,this.attributeOf(id,AttributeKind.Form) == "record" ? "record" : "",id); }
     if (nominal < 0) { this.fail(id,"Construcción sin tipo nominal"); return -1; }
     const owner = this.binding.symbols[nominal]; const declaration = this.graph.modules[owner.module].cached.result.ast.nodes[owner.node];
@@ -2184,7 +2184,7 @@ export class IrLowering {
     let operands: number[] = []; let effects: string[] = ["runtime"]; let mutatedPlace: number = -1; let mutatedType: string = "";
     const receiverSymbol: number = this.reference(receiver);
     if (!(receiverSymbol >= 0 && (this.binding.symbols[receiverSymbol].module) < 0 && this.kindOf(receiver) == NodeKind.IdentifierExpression) && receiverType != "namespace" && !receiverType.startsWith("class:") && !receiverType.startsWith("!")) {
-      if (receiverType == "Server" || ["push","pop","sort","shift","unshift","reverse","fill","splice","set","add","delete","clear"].includes(name) || (receiverType == "DataView" && name.startsWith("set")) || (genericBase(receiverType) == "Optional" && name == "take")) {
+      if (receiverType == "Server" || ["push","pop","sort","shift","unshift","reverse","fill","splice","setLength","set","add","delete","clear"].includes(name) || (receiverType == "DataView" && name.startsWith("set")) || (genericBase(receiverType) == "Optional" && name == "take")) {
         // #195: el préstamo mutable del receptor se toma después de evaluar los
         // argumentos (this.lista.push(this.metodoQueMuta()) no choca).
         mutatedPlace = this.unwrappedPlace(receiver,this.typeId(receiverType,id)); mutatedType = receiverType; effects.push("mutate");
