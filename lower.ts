@@ -47,7 +47,7 @@ const throwingOps: string[] = ["call","callIndirect","interfaceCall","runtimeCal
 function usesNull(graph: constRef<ModuleGraph>, binding: constRef<BindingResult>): boolean {
   for (let m: number = 0; m < graph.modules.length; m = m+1) {
     for (const n of graph.modules[m].cached.result.ast.nodes) if (n.kind == NodeKind.ImportDeclaration && n.get(AttributeKind.Form) == "implicit" && n.get(AttributeKind.Source) == "estatic:regexp") return true;
-    for (const sid of binding.files[m].valueTargets) if (sid >= 0 && binding.symbols[sid].module < 0 && binding.symbols[sid].name == "null") return true;
+    if (m < binding.files.length) for (const sid of binding.files[m].valueTargets) if (sid >= 0 && sid < binding.symbols.length && binding.symbols[sid].module < 0 && binding.symbols[sid].name == "null") return true;
   }
   return false;
 }
