@@ -199,7 +199,8 @@ export class ObjectSharing {
       if (["all","race","promiseAll","promiseRace"].includes(name)) { made = this.unwrapped(signature,on,true); own = this.loose(t,on); }
       else if (!["match","move","ref","constRef","ok","err","resultOk","resultErr","print","write","printError","writeError","setTimeout","setInterval","String"].includes(name) && !name.startsWith("optional") && !name.startsWith("result")) { made = this.view(signature,false); own = this.view(t,false); }
     } else if (body.startsWith("!")) {
-      made = this.unwrapped(signature,on,body != "!Object" && body != "!Array");
+      // Promise.reject(error): el error viaja compartido, como en throw.
+      made = body == "!Promise" && method == "reject" ? this.view(signature,on) : this.unwrapped(signature,on,body != "!Object" && body != "!Array");
       if (method == "allSettled") own = "Promise<" + sharedBody(this.view(sharedBody(semanticElement(sharedBody(genericArguments(t)[0]))),on)) + "[]>";
       else own = method == "entries" || (method == "from" && this.fromMap(m,id)) ? this.pairs(t,on) : this.loose(t,on);
     } else if (body.endsWith("[]") || ["Map","Set"].includes(genericBase(body))) {

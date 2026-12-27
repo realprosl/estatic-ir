@@ -411,12 +411,21 @@ export class IrLowering {
     }
     this.block = join; return this.emit("load",typeId,[],result,-1,"",id);
   }
+  // r.value, r.reason y r.status de Promise.allSettled: se calculan, no son campos.
+  settledField(id: number): boolean {
+    const n = this.node(id); if (n.kind != NodeKind.MemberExpression || !["status","value","reason"].includes(n.get(AttributeKind.Member))) return false;
+    return genericBase(memoryValue(this.resolved(this.checked.files[this.module].types[bindingChild(n,EdgeRole.Object)]))) == "Result";
+  }
+  // lista.length o mapa.size: tampoco (if (lista.length), while (cola.length)).
+  sizeField(id: number): boolean {
+    const n = this.node(id); return n.kind == NodeKind.MemberExpression && ["length","size"].includes(n.get(AttributeKind.Member)) && this.checked.files[this.module].members[id] < 0;
+  }
   materialize(id: number): number {
     const n = this.node(id);
     if (n.kind == NodeKind.AssignmentExpression || n.kind == NodeKind.CompoundAssignmentExpression) return this.assignmentPlace(id);
     if (this.chainCall(id)) return this.chainedPlace(id);
     // r["k"] de un Map y o?.x no son places: se guarda el valor en un temporal (estatic_ts#524).
-    const loose: boolean = this.mapIndex(id) || this.restIndex(id) || (n.kind == NodeKind.MemberExpression && n.get(AttributeKind.Optional) == "true" && !this.optionalActive.includes(id));
+    const loose: boolean = this.mapIndex(id) || this.restIndex(id) || this.settledField(id) || this.sizeField(id) || (n.kind == NodeKind.MemberExpression && n.get(AttributeKind.Optional) == "true" && !this.optionalActive.includes(id));
     if (!loose && (n.kind == NodeKind.IdentifierExpression || n.kind == NodeKind.IndexExpression || n.kind == NodeKind.MemberExpression)) {
       const bound: number = this.reference(id);
       if (!(bound >= 0 && ["FunctionDeclaration","ClassDeclaration","UnionDeclaration","EnumDeclaration","builtin","builtin-type"].includes(this.binding.symbols[bound].kind))) return this.rootPlace(id);
@@ -1006,6 +1015,7 @@ export class IrLowering {
       const source: number = bindingChild(n,EdgeRole.Expression); const plain: string = memoryValue(this.resolved(this.checked.files[this.module].types[source])); const value: number = this.expression(source);
       return plain == "string" || ["Generator","Set","Map"].includes(genericBase(plain)) ? (this.refs && this.sharedKind(typeId) ? this.convert(this.runtime("!Array.from",this.result.typeDefinitions[typeId].arguments[0],[this.readValue(this.unshared(value,id),id)],id,["runtime","read"]),typeId,id) : this.runtime("!Array.from",typeId,[this.readValue(value,id)],id,["runtime","read"])) : value;
     }
+    if (kind == NodeKind.ArrayLiteralExpression && ["Set","Map"].includes(genericBase(memoryValue(this.result.types[typeId])))) return this.classConstruct(id,typeId);
     if (kind == NodeKind.ArrayLiteralExpression || kind == NodeKind.ObjectLiteralExpression) return this.shapeConstruct(id,typeId);
     if (kind == NodeKind.AwaitExpression) return this.awaitValue(id,bindingChild(n,EdgeRole.Operand),typeId);
     if ((kind == NodeKind.MemberExpression || kind == NodeKind.MemberCallExpression) && n.get(AttributeKind.Optional) == "true" && !this.optionalActive.includes(id)) return this.optionalAccess(id,typeId);
@@ -2036,6 +2046,7 @@ export class IrLowering {
       const size: number = this.emit("property",typeId,[this.emit("borrow",this.typeId("constRef<"+this.result.types[shape.arguments[fixedCount]]+">",id),[],tail,-1,"constRef",id)],-1,-1,"length",id);
       return this.emit("binary",typeId,[size,this.emit("constant",typeId,[],-1,-1,numberToString(fixedCount),id)],-1,-1,"+",id);
     }
+    if (this.settledField(id)) return this.runtime("Result."+(name == "reason" ? "error" : name),typeId,[this.unshared(this.expression(bindingChild(n,EdgeRole.Object)),id)],id,["runtime","read"]);
     if (["length","size","kind","ok"].includes(name) && this.refs && valueReceiver != "string" && !semanticTuple(valueReceiver)) { const p: number = this.bodyPlace(bindingChild(n,EdgeRole.Object)); if (p >= 0) { const held: number = this.result.functions[this.currentFunction].places[p].typeId; if (["array","Map","Set","fixedArray"].includes(this.result.typeDefinitions[held].kind)) return this.emit("property",typeId,[this.emit("borrow",this.typeId("constRef<"+this.result.types[held]+">",id),[],p,-1,"constRef",id)],-1,-1,name,id); } }
     if (["length","size","kind","ok"].includes(name) && (valueReceiver == "string" || valueReceiver.endsWith("[]") || fixedArraySize(valueReceiver) >= 0 || semanticTuple(valueReceiver) || ["Map","Set","Optional","Result"].includes(genericBase(valueReceiver)))) { const input: number = bindingChild(n,EdgeRole.Object); const actual: number = this.typeId(this.checked.files[this.module].types[input],input); let value: number = -1;
       // #289: si el receptor es un place se lee prestado (sin copiar el array o el string).
