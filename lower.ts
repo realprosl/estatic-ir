@@ -715,8 +715,11 @@ export class IrLowering {
     const n = this.node(id); const kind: NodeKind = n.kind; const any: number = this.anyId(id); const flag: number = this.typeId("boolean",id);
     if ([NodeKind.MemberExpression,NodeKind.MemberCallExpression,NodeKind.IndexExpression].includes(kind)) {
       const object: number = this.childOf(id,EdgeRole.Object); if (this.reference(id) >= 0) return -2; const receiver: string = this.checked.files[this.module].receivers[id];
+      if (receiver == "Console" && kind == NodeKind.MemberCallExpression && this.spreadShape(id,EdgeRole.Args).includes("s")) return this.anyCall("print",typeId,[this.anyCall("array",any,this.anyArguments(id),this.spreadShape(id,EdgeRole.Args),id)],"console."+n.get(AttributeKind.Method),id);
       if (kind == NodeKind.MemberCallExpression && (receiver == "!Array" || receiver == "!Object" || receiver == "!Promise")) return this.dynamicStatic(id,receiver,typeId); if (kind == NodeKind.MemberCallExpression && receiver == "!JSON") return -2;
-      if (!this.dyn(object)) return -2; const value: number = this.anyChain(id); return this.result.types[typeId] == "void" ? -1 : this.convert(value,typeId,id);
+      // [1, 2].map((x): any => …), xs.reduce(…) con un resultado dinámico: el array, visto como any, lo hace.
+      const plain: string = memoryValue(this.resolved(receiver)); const listed: boolean = kind == NodeKind.MemberCallExpression && this.isAny(typeId) && this.checked.files[this.module].members[id] < 0 && functionClose(plain) < 0 && (plain.endsWith("[]") || semanticTuple(plain));
+      if (!this.dyn(object) && !listed) return -2; const value: number = this.anyChain(id); return this.result.types[typeId] == "void" ? -1 : this.convert(value,typeId,id);
     }
     if (kind == NodeKind.CallExpression) {
       if (n.get(AttributeKind.Callee) == "") { if (!this.dyn(this.childOf(id,EdgeRole.Expression))) return -2; const value: number = this.anyChain(id); return this.result.types[typeId] == "void" ? -1 : this.convert(value,typeId,id); }
@@ -2421,7 +2424,7 @@ export class IrLowering {
       }
     }
     const formals: string[] = functionParams(this.resolved(this.checked.files[this.module].signatures[id])); let at: number = 0;
-    for (const e of n.edges) if (e.role == EdgeRole.Args) { let value: number = this.expression(e.node); if (this.refs && this.kindOf(e.node) == NodeKind.SpreadElement) value = this.unshared(value,e.node); if (at < formals.length && !formals[at].startsWith("...")) value = this.convert(value,this.typeId(formals[at],id),id); operands.push(value); if (functionClose(this.result.types[this.valueType(value)]) >= 0) effects.push("invoke"); at = at+1; }
+    for (const e of n.edges) if (e.role == EdgeRole.Args) { let value: number = this.expression(e.node); if (this.dynamics && this.kindOf(e.node) == NodeKind.SpreadElement && this.isAny(this.valueType(value)) && formals.length > 0 && formals[formals.length-1].startsWith("...")) value = this.convert(value,this.typeId(formals[formals.length-1].slice(3,formals[formals.length-1].length),e.node),e.node); if (this.refs && this.kindOf(e.node) == NodeKind.SpreadElement) value = this.unshared(value,e.node); if (at < formals.length && !formals[at].startsWith("...")) value = this.convert(value,this.typeId(formals[at],id),id); operands.push(value); if (functionClose(this.result.types[this.valueType(value)]) >= 0) effects.push("invoke"); at = at+1; }
     if (mutatedPlace >= 0) { let ordered: number[] = [this.emit("address",this.typeId("ref<"+mutatedType+">",id),[],mutatedPlace,-1,"",id)]; for (const operand of operands) ordered.push(operand); operands = ordered; }
     this.mutatedPlace = mutatedPlace;
     const base: string = receiverType.startsWith("!") ? receiverType : genericBase(memoryValue(receiverType)) != "" ? genericBase(memoryValue(receiverType)) : receiverType.endsWith("[]") ? "array" : receiverType;
