@@ -621,6 +621,7 @@ export class IrLowering {
     if (b.kind == "any") { this.anyReach(from,id); return this.anyPure("from",typeId,[value],"",id); }
     if (a.kind == "any") { if (this.result.types[typeId] == "void" || this.result.types[typeId] == "never") return value; this.anyReach(typeId,id); return this.anyCall("to",typeId,[value],this.whereIs(id),id); }
     if (a.kind == "function" && b.kind == "function" && !this.sameShape(from,typeId,0)) return this.convert(this.convert(value,this.anyId(id),id),typeId,id);
+    if (a.kind == "function" && b.kind == "sum" && !b.arguments.includes(from)) for (const part of b.arguments) if (this.result.typeDefinitions[part].kind == "function") return this.convert(this.convert(value,part,id),typeId,id);
     if (a.kind == "Promise" && b.kind == "Promise" && !this.sameShape(from,typeId,0)) { this.anyReach(from,id); this.anyReach(typeId,id); return this.anyCall("promise",typeId,[value],this.whereIs(id),id); }
     return -1;
   }
@@ -653,7 +654,7 @@ export class IrLowering {
   }
   // El texto de `a.b.c`, para «a.b.c is not a function».
   shownCallee(id: number): string {
-    const n = this.node(id); if (n.kind == NodeKind.IdentifierExpression) return n.get(AttributeKind.Name); if (n.kind == NodeKind.MemberExpression) return this.shownCallee(bindingChild(n,EdgeRole.Object))+"."+n.get(AttributeKind.Member);
+    const n = this.node(id); if (n.kind == NodeKind.AsExpression) return this.shownCallee(bindingChild(n,EdgeRole.Expression)); if (n.kind == NodeKind.IdentifierExpression) return n.get(AttributeKind.Name); if (n.kind == NodeKind.MemberExpression) return this.shownCallee(bindingChild(n,EdgeRole.Object))+"."+n.get(AttributeKind.Member);
     if (n.kind == NodeKind.CallExpression) return n.get(AttributeKind.Callee)+"(...)"; if (n.kind == NodeKind.MemberCallExpression) return this.shownCallee(bindingChild(n,EdgeRole.Object))+"."+n.get(AttributeKind.Method)+"(...)"; if (n.kind == NodeKind.IndexExpression) return this.shownCallee(bindingChild(n,EdgeRole.Object))+"[...]"; return "(intermediate value)";
   }
   anyArguments(id: number): number[] { let values: number[] = []; for (const e of this.node(id).edges) if (e.role == EdgeRole.Args) values.push(this.kindOf(e.node) == NodeKind.SpreadElement ? this.toAny(this.expression(this.childOf(e.node,EdgeRole.Expression)),e.node) : this.anyValue(e.node)); return values; }
@@ -772,6 +773,11 @@ export class IrLowering {
     let at: number = p; while (at >= 0 && ["ref","constRef"].includes(this.result.typeDefinitions[this.result.functions[this.currentFunction].places[at].typeId].kind)) at = this.projection(at,"deref",this.result.typeDefinitions[this.result.functions[this.currentFunction].places[at].typeId].arguments[0],-1,-1,id);
     return at >= 0 && this.isAny(this.result.functions[this.currentFunction].places[at].typeId) ? at : -1;
   }
+  // parseInt(x), Math.floor(x), "a".includes(x) con x un any: JavaScript convierte, no comprueba.
+  looseArgument(id: number, formal: string): number {
+    if (!this.dyn(id) || (formal != "number" && formal != "string")) return -1; const kept: string = this.checked.files[this.module].conversions[id]; this.checked.files[this.module].conversions[id] = ""; const value: number = this.anyValue(id); this.checked.files[this.module].conversions[id] = kept;
+    return this.anyCall(formal == "string" ? "text" : "number",this.typeId(formal,id),[value],"",id);
+  }
   keepAny(value: number, id: number): number { const p: number = this.local(-1,this.valueType(value),false,id); this.emit("store",-1,[value],p,-1,"",id); this.track(p); return p; }
   // x.campo = v y x[k] op= v. -2 si el objeto no es dinámico; si no, un sitio con el valor asignado.
   anyAssignment(id: number): number {
@@ -791,7 +797,8 @@ export class IrLowering {
   }
   // const { a, b = 1 } = x, const [p, q] = x.
   anyDestructuring(id: number): void {
-    const any: number = this.anyId(id); const input: number = this.keepAny(this.anyValue(this.childOf(id,EdgeRole.Initializer)),id); let position: number = 0;
+    const any: number = this.anyId(id); let first: string = ""; for (const e of this.node(id).edges) if (first == "" && e.role == EdgeRole.ArrayBindings) first = "[]"; else if (first == "" && e.role == EdgeRole.ObjectBindings) first = this.attributeOf(e.node,AttributeKind.Property);
+    const input: number = this.keepAny(this.anyCall("destructure",any,[this.anyValue(this.childOf(id,EdgeRole.Initializer))],first+" "+this.shownCallee(this.childOf(id,EdgeRole.Initializer)),id),id); let position: number = 0;
     for (const e of this.node(id).edges) if (e.role == EdgeRole.ArrayBindings || e.role == EdgeRole.ObjectBindings) {
       const item = this.node(e.node); const symbol: number = this.binding.files[this.module].declarations[e.node]; const expected: number = this.typeId(this.checked.files[this.module].types[e.node],e.node); const target: number = this.globalSymbols.includes(symbol) ? this.place(symbol,e.node) : this.variable(symbol,expected,e.node); const fallback: number = this.childOf(e.node,EdgeRole.DefaultValue);
       const object: number = this.emit("load",any,[],input,-1,"",id); this.anyNames.add(item.get(AttributeKind.Property)); const found: number = e.role == EdgeRole.ArrayBindings ? this.anyCall("index",any,[object,this.toAny(this.emit("constant",this.typeId("number",id),[],-1,-1,numberToString(position),e.node),id)],"",e.node) : this.anyCall("get",any,[object],item.get(AttributeKind.Property),e.node);
@@ -1830,7 +1837,7 @@ export class IrLowering {
       const name: string = this.binding.symbols[symbol].name; let values: number[] = [];
       const parameters: string[] = functionParams(signature); let at: number = 0;
       for (const e of n.edges) if (e.role == EdgeRole.Args) {
-        let value: number = at < parameters.length ? this.argumentValue(e.node,parameters[at]) : this.expression(e.node);
+        let value: number = at < parameters.length ? this.looseArgument(e.node,parameters[at]) : -1; if (value < 0) value = at < parameters.length ? this.argumentValue(e.node,parameters[at]) : this.expression(e.node);
         if (at < parameters.length) value = this.convert(value,this.typeId(parameters[at],e.node),e.node);
         values.push(value); at = at+1;
       }
@@ -1846,7 +1853,7 @@ export class IrLowering {
       let value: number = -1;
       if (this.preparedCall == id) value = this.preparedArguments[operands.length];
       else if (intrinsic != "" && this.result.typeDefinitions[this.typeId(this.checked.files[callingModule].types[e.node],e.node)].resource && [NodeKind.IdentifierExpression,NodeKind.MemberExpression,NodeKind.IndexExpression].includes(this.kindOf(e.node))) value = this.emit("borrow",this.typeId("constRef<"+this.resolved(this.checked.files[callingModule].types[e.node])+">",e.node),[],this.rootPlace(e.node),-1,"constRef",e.node);
-      else if (position < formals.length && !formals[position].startsWith("...")) value = this.argumentValue(e.node,formals[position]);
+      else if (position < formals.length && !formals[position].startsWith("...")) { if (this.dynamics && selected >= 0 && this.graph.library != "" && this.graph.modules[owner].file == this.graph.library+"/number.ts") value = this.looseArgument(e.node,formals[position]); if (value < 0) value = this.argumentValue(e.node,formals[position]); }
       else { value = this.expression(e.node); if (intrinsic != "" && this.kindOf(e.node) == NodeKind.SpreadElement) value = this.unshared(value,e.node); }
       operands.push(value); spread.push(this.kindOf(e.node) == NodeKind.SpreadElement);
     }
@@ -2424,7 +2431,7 @@ export class IrLowering {
       }
     }
     const formals: string[] = functionParams(this.resolved(this.checked.files[this.module].signatures[id])); let at: number = 0;
-    for (const e of n.edges) if (e.role == EdgeRole.Args) { let value: number = this.expression(e.node); if (this.dynamics && this.kindOf(e.node) == NodeKind.SpreadElement && this.isAny(this.valueType(value)) && formals.length > 0 && formals[formals.length-1].startsWith("...")) value = this.convert(value,this.typeId(formals[formals.length-1].slice(3,formals[formals.length-1].length),e.node),e.node); if (this.refs && this.kindOf(e.node) == NodeKind.SpreadElement) value = this.unshared(value,e.node); if (at < formals.length && !formals[at].startsWith("...")) value = this.convert(value,this.typeId(formals[at],id),id); operands.push(value); if (functionClose(this.result.types[this.valueType(value)]) >= 0) effects.push("invoke"); at = at+1; }
+    for (const e of n.edges) if (e.role == EdgeRole.Args) { let value: number = (receiverType == "string" || receiverType == "!Math") && this.kindOf(e.node) != NodeKind.SpreadElement && formals.length > 0 ? this.looseArgument(e.node,at < formals.length && !formals[at].startsWith("...") ? formals[at] : receiverType == "!Math" ? "number" : "") : -1; if (value < 0) value = this.expression(e.node); if (this.dynamics && this.kindOf(e.node) == NodeKind.SpreadElement && this.isAny(this.valueType(value)) && formals.length > 0 && formals[formals.length-1].startsWith("...")) value = this.convert(value,this.typeId(formals[formals.length-1].slice(3,formals[formals.length-1].length),e.node),e.node); if (this.refs && this.kindOf(e.node) == NodeKind.SpreadElement) value = this.unshared(value,e.node); if (at < formals.length && !formals[at].startsWith("...")) value = this.convert(value,this.typeId(formals[at],id),id); operands.push(value); if (functionClose(this.result.types[this.valueType(value)]) >= 0) effects.push("invoke"); at = at+1; }
     if (mutatedPlace >= 0) { let ordered: number[] = [this.emit("address",this.typeId("ref<"+mutatedType+">",id),[],mutatedPlace,-1,"",id)]; for (const operand of operands) ordered.push(operand); operands = ordered; }
     this.mutatedPlace = mutatedPlace;
     const base: string = receiverType.startsWith("!") ? receiverType : genericBase(memoryValue(receiverType)) != "" ? genericBase(memoryValue(receiverType)) : receiverType.endsWith("[]") ? "array" : receiverType;
