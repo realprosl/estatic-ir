@@ -5,13 +5,13 @@ import { ModuleGraph, claimGraph, workerLibrary } from "../modules/index";
 import { linkWorkers } from "./workers";
 import { shareObjects, usesRefObjects } from "./share";
 import { BindingResult, bindingChild } from "../binder/index";
-import { awaitReturned, tupleRest, bytesType, typedArrayElement, CheckResult, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
+import { awaitReturned, ClassTree, tupleRest, bytesType, typedArrayElement, CheckResult, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
 import { AstNode, NodeKind, EdgeRole, AttributeKind, nodeKindName, operatorMethodNames } from "../parser/index";
 import { irNumericWidth, irNumericKind, irNumericSigned } from "./type-traits";
 import { finishBorrows } from "./borrows";
 import { preserveContracts } from "./contracts";
 import { verifyIr } from "./verify";
-import { irAssignable } from "./verify-shapes";
+import { irAssignable, irClassOf } from "./verify-shapes";
 import { inferIntegers } from "./integers";
 import { directCalls } from "./direct-calls";
 import { moveLastUses } from "./last-use";
@@ -54,6 +54,9 @@ function usesNull(graph: constRef<ModuleGraph>, binding: constRef<BindingResult>
 export class IrLowering {
   // El programa tiene módulos con --ref-objects: sus tipos llegan ya como rc (share.ts).
   refs: boolean; seenPairs: Set<string>;
+  // --inheritance (#535): las clases de la jerarquía que usa el programa, y las parejas (clase,
+  // interfaz) en las que habrá que registrar también a las hijas que aparezcan después.
+  tree: ClassTree; classTypes: number[]; laidOut: Set<number>; waiting: number[]; classFrom: number[]; classTo: number[];
   sharedSymbols: Set<number>; scopedSymbols: Set<number>; openGenerators: number[]; eventInputs: number[]; eventOutputs: number[]; interfaceFrom: number[]; interfaceTo: number[]; sharedFrom: number[]; sharedTo: number[];
   dispatchInterfaces: number[]; dispatchNames: string[]; dispatchSignatures: number[];
   contextFrom: string[]; contextTo: string[];
@@ -78,7 +81,8 @@ export class IrLowering {
   argumentSymbols: number[]; argumentValues: number[];
   functionModules: number[]; functionNodes: number[]; globalSymbols: number[]; orderState: number[];
   constructor(graph: ModuleGraph, binding: BindingResult, checked: CheckResult) {
-    this.openGenerators = []; this.eventInputs = []; this.eventOutputs = []; this.refs = usesRefObjects(graph); this.seenPairs = new Set<string>(); this.sharedSymbols = new Set<number>(); this.scopedSymbols = new Set<number>(); for (const capture of checked.captures) { if (["shared","scoped"].includes(capture.mode)) this.sharedSymbols.add(capture.symbol); if (capture.mode == "scoped") this.scopedSymbols.add(capture.symbol); } this.interfaceFrom = []; this.interfaceTo = []; this.sharedFrom = []; this.sharedTo = []; this.dispatchInterfaces = []; this.dispatchNames = []; this.dispatchSignatures = [];
+    this.openGenerators = []; this.eventInputs = []; this.eventOutputs = []; this.tree = new ClassTree(graph,binding,checked); this.classTypes = []; this.laidOut = new Set<number>(); this.waiting = []; this.classFrom = []; this.classTo = [];
+    this.refs = usesRefObjects(graph); this.seenPairs = new Set<string>(); this.sharedSymbols = new Set<number>(); this.scopedSymbols = new Set<number>(); for (const capture of checked.captures) { if (["shared","scoped"].includes(capture.mode)) this.sharedSymbols.add(capture.symbol); if (capture.mode == "scoped") this.scopedSymbols.add(capture.symbol); } this.interfaceFrom = []; this.interfaceTo = []; this.sharedFrom = []; this.sharedTo = []; this.dispatchInterfaces = []; this.dispatchNames = []; this.dispatchSignatures = [];
     this.contextFrom = []; this.contextTo = [];
     this.graph = graph; claimGraph(this.graph); this.binding = binding; this.checked = checked; this.result = new IrProject(); this.result.refObjects = this.refs; this.resourceIndex = new ResourceFields(); this.typeIndex = new Map<string,number>(); this.result.nulls = usesNull(graph,binding); this.jsonText = ""; this.jsonAt = 0; this.jsonEscapes = false;
     this.nodeOffsets = []; this.sourceIndex = []; this.sources = []; this.receiverSymbols = []; this.symbolByIdentity = new Map<string,number>();
@@ -167,7 +171,14 @@ export class IrLowering {
           }
         }
       }
-      for (let field: number = 0; field < this.binding.symbols.length; field = field+1) {
+      const parent: string = kind == "record" ? this.tree.base(text) : "";
+      if (parent != "") {
+        if (declaration.get(AttributeKind.Abstract) == "true") this.result.typeDefinitions[index].tag = "abstract";
+        const base: number = this.typeId(parent,id); this.result.typeDefinitions[index].discriminatorType = base; this.classTypes.push(index); this.result.typeDefinitions[index].kind = kind;
+        // El padre se está construyendo (tiene un campo de esta clase): los campos, cuando acabe.
+        if (!this.laidOut.has(base)) this.waiting.push(index); else this.childFields(index,id);
+      } else if (kind == "record" && this.graph.modules[owner.module].inheritance) this.classFields(index,id);
+      else for (let field: number = 0; field < this.binding.symbols.length; field = field+1) {
         const member = this.binding.symbols[field];
         if (member.module != owner.module || (member.scope) < 0 || this.binding.scopes[member.scope].node != owner.node || !["ClassField","InterfaceField"].includes(member.kind)) continue;
         const fieldNode = this.graph.modules[member.module].cached.result.ast.nodes[member.node]; if (fieldNode.get(AttributeKind.IsStatic) == "true") continue;
@@ -198,7 +209,43 @@ export class IrLowering {
       for (let at: number = 0; at < shape.methods.length; at = at+1) { this.result.typeDefinitions[index].methods.push(shape.methods[at]); this.result.typeDefinitions[index].methodTypes.push(shape.methodTypes[at]); }
     }
     this.result.typeDefinitions[index].resource = !["ref","constRef","readonly"].includes(kind) && this.resourceKind(text);
+    if (this.tree.any && kind == "record" && this.result.typeDefinitions[index].discriminatorType < 0) { if (nominal >= 0 && this.graph.modules[this.binding.symbols[nominal].module].cached.result.ast.nodes[this.binding.symbols[nominal].node].get(AttributeKind.Abstract) == "true") this.result.typeDefinitions[index].tag = "abstract"; this.finishLayout(index,id); }
     return index;
+  }
+  // Los campos de una hija: los del padre, en su orden, y después los suyos.
+  childFields(index: number, id: number): void {
+    const base: number = this.result.typeDefinitions[index].discriminatorType; this.result.typeDefinitions[index].names = this.result.typeDefinitions[base].names; this.result.typeDefinitions[index].fields = this.result.typeDefinitions[base].fields;
+    this.classFields(index,id); this.finishLayout(index,id);
+  }
+  // Primero las propiedades del constructor, como en el objeto de JavaScript.
+  classFields(index: number, id: number): void { this.addFields(index,true,id); this.addFields(index,false,id); }
+  addFields(index: number, properties: boolean, id: number): void {
+    const text: string = this.result.types[index]; const owner = this.binding.symbols[canonicalSymbol(text)]; const arguments: string[] = genericArguments(text); let tokens: string[] = [];
+    for (const e of this.graph.modules[owner.module].cached.result.ast.nodes[owner.node].edges) if (e.role == EdgeRole.TypeParameters) tokens.push("@"+numberToString(this.binding.files[owner.module].declarations[e.node]));
+    for (let field: number = 0; field < this.binding.symbols.length; field = field+1) {
+      const member = this.binding.symbols[field]; if (member.module != owner.module || (member.scope) < 0 || this.binding.scopes[member.scope].node != owner.node || member.kind != "ClassField" || (this.graph.modules[member.module].cached.result.ast.nodes[member.node].kind == NodeKind.Parameter) != properties || this.result.typeDefinitions[index].names.includes(member.name)) continue;
+      if (this.graph.modules[member.module].cached.result.ast.nodes[member.node].get(AttributeKind.IsStatic) == "true") continue;
+      let value: string = this.checked.symbolTypes[field]; for (let at: number = 0; at < tokens.length && at < arguments.length; at = at+1) value = replaceType(value,tokens[at],arguments[at]);
+      this.result.typeDefinitions[index].names.push(member.name); { const fieldType: number = this.typeId(value,id); this.result.typeDefinitions[index].fields.push(fieldType); }
+    }
+  }
+  finishLayout(index: number, id: number): void {
+    this.laidOut.add(index); const waiting: number[] = this.waiting; this.waiting = [];
+    for (const child of waiting) if (this.result.typeDefinitions[child].discriminatorType == index) this.childFields(child,id); else this.waiting.push(child);
+  }
+  // Cada clase concreta es una variante de sus padres, y cumple las interfaces que cumplen ellos.
+  closeClasses(id: number): void {
+    for (let c: number = 0; c < this.classTypes.length; c = c+1) {
+      const index: number = this.classTypes[c]; let at: number = this.result.typeDefinitions[index].discriminatorType;
+      while (at >= 0) { this.selfVariant(at); if (this.result.typeDefinitions[index].tag != "abstract" && !this.result.typeDefinitions[at].variants.includes(index)) this.result.typeDefinitions[at].variants.push(index); at = this.result.typeDefinitions[at].discriminatorType; }
+    }
+    for (let at: number = 0; at < this.classFrom.length; at = at+1) { const known: number[] = this.result.typeDefinitions[this.classFrom[at]].variants; for (const concrete of known) if (concrete != this.classFrom[at]) this.sharedImplementation(concrete,this.classTo[at],id); }
+    for (let at: number = 0; at < this.dispatchInterfaces.length; at = at+1) if (this.result.typeDefinitions[this.dispatchInterfaces[at]].kind == "record") { const known: number[] = this.result.typeDefinitions[this.dispatchInterfaces[at]].variants; for (const concrete of known) this.concreteDispatch(concrete,this.dispatchInterfaces[at],this.dispatchNames[at],this.dispatchSignatures[at],id); }
+  }
+  selfVariant(index: number): void { if (this.result.typeDefinitions[index].variants.length == 0 && this.result.typeDefinitions[index].tag != "abstract") this.result.typeDefinitions[index].variants.push(index); }
+  classPair(from: number, to: number): void {
+    if (!this.tree.any || this.result.typeDefinitions[from].kind != "record") return;
+    for (let at: number = 0; at < this.classFrom.length; at = at+1) if (this.classFrom[at] == from && this.classTo[at] == to) return; this.classFrom.push(from); this.classTo.push(to);
   }
   valueType(value: number): number { return value >= 0 ? this.result.functions[this.currentFunction].values[value] : -1; }
   // Identifier/member chains whose place can be computed again without side effects.
@@ -452,7 +499,7 @@ export class IrLowering {
         values.push(this.emit("aggregate",entry,[key,value],-1,-1,"",e.node)); this.setNames(["value","value"]); names.push("value");
       }
       const entries: number = this.emit("aggregate",this.typeId("[" + parts[0] + "," + parts[1] + "][]",id),values,-1,-1,"",id); this.setNames(names);
-      return this.emit("collection",typeId,[entries],-1,-1,"",id);
+      return this.emit("collection",typeId,[entries],-1,-1,"record",id);
     }
     if (n.kind == NodeKind.ArrayLiteralExpression && this.result.typeDefinitions[typeId].kind == "tuple" && this.result.typeDefinitions[typeId].tag == "rest") {
       // #233: los primeros elementos son los fijos; el resto forma el array de la cola.
@@ -723,6 +770,7 @@ export class IrLowering {
     const owner = this.binding.symbols[nominal];
     let fallback: number = -1; let count: number = 0;
     for (let at: number = 0; at < this.binding.symbols.length; at = at+1) { const member = this.binding.symbols[at]; if (member.module == owner.module && member.scope >= 0 && this.binding.scopes[member.scope].node == owner.node && member.name == name && ["ClassMethod","InterfaceMethod"].includes(member.kind)) { if (signature == "" || this.memberType(text,at) == signature) return at; fallback = at; count = count+1; } }
+    if (count == 0 && owner.kind == "ClassDeclaration") { const base: string = this.tree.base(text); if (base != "") return this.memberFor(base,name,signature); }
     return count == 1 ? fallback : -1;
   }
   memberType(text: string, member: number): string {
@@ -739,7 +787,8 @@ export class IrLowering {
     if (actual < 0) { this.fail(id,"Implementación de interfaz sin método resuelto: "+name); return; }
     const method = this.binding.symbols[actual]; const declaration = this.graph.modules[method.module].cached.result.ast.nodes[method.node];
     let generic: boolean = false; for (const e of declaration.edges) if (e.role == EdgeRole.TypeParameters) generic = true;
-    const callee: number = this.ensureFunction(method.module,method.node,generic ? this.result.types[signature] : this.memberType(this.result.types[from],actual),this.result.types[from],false);
+    const holder: string = this.tree.owner(this.result.types[from],method.module,method.node);
+    const callee: number = this.ensureFunction(method.module,method.node,generic ? this.result.types[signature] : this.memberType(holder,actual),holder,false);
     this.result.dispatches.push(new IrDispatch(to,from,name,signature,callee));
     const required = this.result.typeDefinitions[signature]; const target = this.result.functions[callee];
     this.implementation(target.returns,required.arguments[required.arguments.length-1],id);
@@ -748,6 +797,7 @@ export class IrLowering {
   requestDispatch(to: number, name: string, signature: number, id: number): void {
     let found: boolean = false; for (let at: number = 0; at < this.dispatchInterfaces.length; at = at+1) if (this.dispatchInterfaces[at] == to && this.dispatchNames[at] == name && this.dispatchSignatures[at] == signature) found = true;
     if (!found) { this.dispatchInterfaces.push(to); this.dispatchNames.push(name); this.dispatchSignatures.push(signature); }
+    if (this.result.typeDefinitions[to].kind == "record") { this.selfVariant(to); const known: number[] = this.result.typeDefinitions[to].variants; for (const concrete of known) this.concreteDispatch(concrete,to,name,signature,id); return; }
     for (const concrete of this.result.typeDefinitions[to].variants) this.concreteDispatch(concrete,to,name,signature,id);
   }
   // Un objeto compartido se ve como interfaz sin copiarlo. Una interfaz solo con campos era un
@@ -757,7 +807,7 @@ export class IrLowering {
     if (this.refs && !["interface","intersection"].includes(b.kind)) { if (!["record","variant","interface","intersection"].includes(a.kind) || a.kind == b.kind) this.implementationInside(from,to,id); return; }
     if (!["interface","intersection"].includes(b.kind)) return;
     if (b.methods.length > 0) { this.implementation(from,to,id); return; }
-    if (!b.variants.includes(to)) this.result.typeDefinitions[to].variants.push(to);
+    this.classPair(from,to); if (!b.variants.includes(to)) this.result.typeDefinitions[to].variants.push(to); if (a.kind == "record" && a.tag == "abstract") return;
     if (!this.result.typeDefinitions[to].variants.includes(from) && (a.kind == "record" || a.methods.length == 0)) this.result.typeDefinitions[to].variants.push(from);
     if (["interface","intersection"].includes(a.kind)) {
       let found: boolean = false; for (let at: number = 0; at < this.sharedFrom.length; at = at+1) if (this.sharedFrom[at] == from && this.sharedTo[at] == to) found = true;
@@ -780,7 +830,7 @@ export class IrLowering {
       }
       if (a.kind != "record" && a.kind != "variant") return;
       if (a.resource && !b.resource) { this.fail(id,"Una interfaz copiable no puede borrar ownership del valor concreto"); return; }
-      if (b.variants.includes(from)) return;
+      this.classPair(from,to); if (b.variants.includes(from) || (a.kind == "record" && a.tag == "abstract")) return;
       this.result.typeDefinitions[to].variants.push(from);
       let requirements: number[] = b.kind == "intersection" ? b.arguments : [to];
       for (const requirement of requirements) {
@@ -807,10 +857,12 @@ export class IrLowering {
   eventPairs(id: number): void { for (const from of this.eventInputs) for (const to of this.eventOutputs) this.eventPair(from,to,id); }
   eventPair(from: number, to: number, id: number): void {
     const a = this.result.typeDefinitions[from]; const b = this.result.typeDefinitions[to]; if (a.kind == "Optional") { this.eventPair(a.arguments[0],to,id); return; } if (b.kind == "Optional") { this.eventPair(from,b.arguments[0],id); return; }
-    if (b.kind != "interface" || b.methods.length == 0 || b.variants.includes(from)) return; if (a.kind == "interface") { for (const concrete of a.variants) if (concrete != from) this.eventPair(concrete,to,id); return; } if (a.kind != "record" || a.resource) return;
-    for (const name of b.names) if (!a.names.includes(name)) return; const owner = this.binding.symbols[canonicalSymbol(this.result.types[to])];
+    // Con --ref-objects llega el objeto mismo: su clase tiene que valer como la interfaz del oyente, tenga métodos o no.
+    if (this.refs && ["rc","constRc"].includes(a.kind)) { this.eventPair(a.arguments[0],to,id); return; } if (this.refs && ["rc","constRc"].includes(b.kind)) { this.eventPair(from,b.arguments[0],id); return; }
+    if (b.kind != "interface" || (b.methods.length == 0 && !this.refs) || b.variants.includes(from)) return; if (a.kind == "interface" && !(this.refs && a.variants.length == 0 && a.methods.length == 0)) { for (const concrete of a.variants) if (concrete != from) this.eventPair(concrete,to,id); return; } if (!(a.kind == "record" || (this.refs && a.kind == "interface")) || a.resource) return;
+    for (let at: number = 0; at < b.names.length; at = at+1) if (!a.names.includes(b.names[at]) && !(this.refs && this.result.typeDefinitions[b.fields[at]].kind == "Optional")) return; const owner = this.binding.symbols[canonicalSymbol(this.result.types[to])];
     for (const e of this.graph.modules[owner.module].cached.result.ast.nodes[owner.node].edges) if (e.role == EdgeRole.Methods && this.memberFor(this.result.types[from],this.graph.modules[owner.module].cached.result.ast.nodes[e.node].get(AttributeKind.Name)) < 0) return;
-    this.implementation(from,to,id);
+    if (this.refs) this.sharedImplementation(from,to,id); else this.implementation(from,to,id);
   }
   // Un Dog[] visto como Animal[] es el mismo array: sus Dog tienen que valer como Animal. Lo mismo
   // en Map, promesas y callbacks. Cada pareja se mira una vez (hay tipos recursivos).
@@ -839,6 +891,8 @@ export class IrLowering {
   shareValue(value: number, typeId: number, id: number): number {
     const from: number = this.valueType(value); const body: number = this.result.typeDefinitions[typeId].arguments[0]; const shape = this.result.typeDefinitions[body];
     if (from == body) return this.emit("own",typeId,[value],-1,-1,"",id);
+    // Una hija sigue siendo la hija; la misma clase con otros argumentos (Caja<Buffer> de una librería) se convierte.
+    if (this.tree.any && shape.kind == "record" && this.result.typeDefinitions[from].kind == "record" && canonicalSymbol(this.result.types[from]) != canonicalSymbol(this.result.types[body])) return this.convert(this.emit("own",this.typeId("rc<"+this.result.types[from]+">",id),[value],-1,-1,"",id),typeId,id);
     if (["interface","intersection"].includes(shape.kind)) return this.convert(this.emit("own",this.typeId("rc<"+this.result.types[from]+">",id),[value],-1,-1,"",id),typeId,id);
     return this.emit("own",typeId,[this.convert(value,body,id)],-1,-1,"",id);
   }
@@ -1420,7 +1474,7 @@ export class IrLowering {
   }
   ensureFunction(owner: number, id: number, wanted: string, receiver: string = "", constReceiver: boolean = true): number {
     const previousModule: number = this.module; const previousFunction: number = this.currentFunction;
-    let signature: string = this.resolved(wanted); this.module = owner;
+    let signature: string = this.resolved(wanted); this.module = owner; if (receiver != "") receiver = this.tree.owner(receiver,owner,id);
     const n = this.node(id); const pattern: string = this.checked.files[owner].types[id];
     // Un dispatch de interfaz conserva el receptor mutable: la llamada
     // polimorfica entrega un handle que el runtime resuelve.
@@ -1558,7 +1612,7 @@ export class IrLowering {
         const formal: string = parameters[p]; let value: number = -1;
         if (formal.startsWith("...")) {
           const restType: number = this.typeId(formal.slice(3,formal.length),id); const arrayType: number = this.refs && this.sharedKind(restType) ? this.result.typeDefinitions[restType].arguments[0] : restType; let items: number[] = []; let names: string[] = [];
-          for (let a: number = 0; a < operands.length; a = a+1) if (positions[a] == p) { items.push(!this.refs ? operands[a] : spread[a] ? this.convert(this.unshared(operands[a],id),arrayType,id) : this.convert(operands[a],this.result.typeDefinitions[arrayType].arguments[0],id)); names.push(spread[a] ? "spread" : "value"); }
+          for (let a: number = 0; a < operands.length; a = a+1) if (positions[a] == p) { items.push(!this.refs ? operands[a] : spread[a] ? this.convert(this.unshared(operands[a],id),arrayType,id) : this.convert(operands[a],this.result.typeDefinitions[arrayType].arguments[this.result.typeDefinitions[arrayType].kind == "pack" && items.length < this.result.typeDefinitions[arrayType].arguments.length ? items.length : 0],id)); names.push(spread[a] ? "spread" : "value"); }
           value = this.emit("aggregate",arrayType,items,-1,-1,"",id); this.setNames(names); if (restType != arrayType) value = this.convert(value,restType,id);
         } else {
           const at: number = irIndex(positions,p); const expected: number = this.typeId(formal,id);
@@ -1640,10 +1694,55 @@ export class IrLowering {
     const shared: boolean = this.refs && (this.graph.modules[this.module].refObjects || this.graph.modules[owner.module].refObjects); const slotType: number = shared ? this.typeId("rc<"+valueType+">",id) : valueId;
     let empty: number = this.emit("emptyRecord",valueId,[],-1,-1,"",id); if (shared) empty = this.emit("own",slotType,[empty],-1,-1,"",id); const slot: number = this.local(-1,slotType,false,id); this.track(slot); this.emit("store",-1,[empty],slot,-1,"",id);
     const p: number = shared ? this.projection(slot,"deref",valueId,-1,-1,id) : slot;
+    if (this.tree.base(valueType) != "") { this.constructChain(valueType,slot,actuals,id); return this.emit("load",slotType,[],slot,-1,"",id); }
+    const constructor: number = this.checked.files[this.module].selected[id]; this.fieldValues(valueType,p,shared && this.refClass(valueType) ? slot : p,actuals,positions,constructor,id);
+    if (constructor >= 0) this.runConstructor(p,actuals,id);
+    return this.emit(this.result.typeDefinitions[slotType].resource ? "move" : "load",slotType,[],slot,-1,"",id);
+  }
+  // Los argumentos ya están evaluados: call() los usa en vez de repetir sus efectos.
+  runConstructor(p: number, actuals: number[], id: number): void {
+    const savedArguments: number[] = this.preparedArguments; const savedCall: number = this.preparedCall;
+    this.preparedArguments = actuals; this.preparedCall = id; this.call(id,this.typeId("void",id),p);
+    this.preparedArguments = savedArguments; this.preparedCall = savedCall;
+  }
+  // El objeto de `slot` (un rc<Hija>) como rc<Padre>, en otra variable oculta.
+  seenAs(slot: number, text: string, id: number): number {
+    const wanted: number = this.typeId("rc<"+text+">",id); const actual: number = this.result.functions[this.currentFunction].places[slot].typeId; if (actual == wanted) return slot;
+    const seen: number = this.local(-1,wanted,false,id); this.track(seen); this.emit("store",-1,[this.convert(this.emit("load",actual,[],slot,-1,"",id),wanted,id)],seen,-1,"",id); return seen;
+  }
+  // Construye la parte de esa clase, en el orden de JavaScript. Un constructor de clase hija hace
+  // lo demás en su super(…); si la clase no tiene, sus campos van después de los del padre.
+  constructChain(text: string, slot: number, actuals: number[], id: number): void {
+    const p: number = this.projection(slot,"deref",this.typeId(text,id),-1,-1,id); const base: string = this.tree.base(text); const constructor: number = this.checked.files[this.module].selected[id];
+    const nominal = this.binding.symbols[canonicalSymbol(text)]; const own: boolean = constructor >= 0 && this.checked.files[this.module].selectedModules[id] == nominal.module && this.binding.files[nominal.module].parents[constructor] == nominal.node;
+    if (base != "" && !own) this.constructChain(base,this.seenAs(slot,base,id),actuals,id);
+    if (base == "" || !own) this.fieldValues(text,p,slot,[],[],-1,id);
+    if (own) this.runConstructor(p,actuals,id);
+  }
+  superConstruct(id: number): number {
+    const formals: string[] = functionParams(this.resolved(this.checked.files[this.module].signatures[id])); let actuals: number[] = [];
+    for (const e of this.node(id).edges) if (e.role == EdgeRole.Args) { const position: number = this.checked.files[this.module].argumentParameters[e.node] >= 0 ? this.checked.files[this.module].argumentParameters[e.node] : actuals.length; actuals.push(position < formals.length && !formals[position].startsWith("...") ? this.argumentValue(e.node,formals[position]) : this.expression(e.node)); }
+    const self: number = this.result.functions[this.currentFunction].captureTypes.length; const own: string = this.result.types[this.result.typeDefinitions[this.result.functions[this.currentFunction].receiverType].arguments[0]]; const base: string = this.tree.base(own);
+    this.constructChain(base,this.seenAs(self,base,id),actuals,id);
+    this.fieldValues(own,this.projection(self,"deref",this.typeId(own,id),-1,-1,id),self,[],[],-1,id); this.parameterFields(this.functionNodes[this.currentFunction]); return -1;
+  }
+  // constructor(readonly x: T): this.x = x.
+  parameterFields(id: number): void {
+    const f: number = this.currentFunction; const receiverPlace: number = this.result.functions[f].captureTypes.length; const shapeType: number = this.result.typeDefinitions[this.result.functions[f].receiverType].arguments[0];
+    const root: number = this.projection(receiverPlace,"deref",shapeType,-1,-1,id);
+    for (const e of this.node(id).edges) if (e.role == EdgeRole.Params && this.attributeOf(e.node,AttributeKind.ParameterProperty) == "true") {
+      const name: string = this.attributeOf(e.node,AttributeKind.Name); let field: number = -1; for (let at: number = 0; at < this.result.typeDefinitions[shapeType].names.length; at = at+1) if (this.result.typeDefinitions[shapeType].names[at] == name) field = at;
+      const symbol: number = this.binding.files[this.module].declarations[e.node]; const parameterType: number = this.typeId(this.checked.files[this.module].types[e.node],e.node);
+      const value: number = this.emit(this.result.typeDefinitions[parameterType].resource ? "move" : "load",parameterType,[],this.place(symbol,e.node),-1,"",e.node);
+      if (field >= 0) this.emit("store",-1,[value],this.projection(root,"field",this.result.typeDefinitions[shapeType].fields[field],-1,field,id),-1,"",id);
+    }
+  }
+  // El valor inicial de cada campo que declara esa clase; `receiver` es el this de sus expresiones.
+  fieldValues(valueType: string, p: number, receiver: number, actuals: number[], positions: number[], constructor: number, id: number): void {
+    const valueId: number = this.typeId(valueType,id); const owner = this.binding.symbols[canonicalSymbol(valueType)]; const declaration = this.graph.modules[owner.module].cached.result.ast.nodes[owner.node];
     let fields: number[] = [];
     for (const e of declaration.edges) if (e.role == EdgeRole.Fields && this.graph.modules[owner.module].cached.result.ast.nodes[e.node].get(AttributeKind.IsStatic) != "true") fields.push(e.node);
-    const previousModule: number = this.module; const previousReceiver: number = this.receiverOverride; this.receiverOverride = shared && this.refClass(valueType) ? slot : p;
-    const constructor: number = this.checked.files[this.module].selected[id];
+    const previousModule: number = this.module; const previousReceiver: number = this.receiverOverride; this.receiverOverride = receiver;
     const context: number = this.contextFrom.length; const arguments: string[] = genericArguments(valueType); let parameter: number = 0;
     for (const e of declaration.edges) if (e.role == EdgeRole.TypeParameters && parameter < arguments.length) { this.contextFrom.push("@"+numberToString(this.binding.files[owner.module].declarations[e.node])); this.contextTo.push(arguments[parameter]); parameter = parameter+1; }
     for (let at: number = 0; at < fields.length; at = at+1) {
@@ -1661,13 +1760,6 @@ export class IrLowering {
     }
     this.module = previousModule; this.receiverOverride = previousReceiver;
     while (this.contextFrom.length > context) { this.contextFrom.pop(); this.contextTo.pop(); }
-    if (constructor >= 0) {
-      // Actuals are already evaluated: call() reuses them instead of repeating effects.
-      const savedArguments: number[] = this.preparedArguments; const savedCall: number = this.preparedCall;
-      this.preparedArguments = actuals; this.preparedCall = id; this.call(id,this.typeId("void",id),p);
-      this.preparedArguments = savedArguments; this.preparedCall = savedCall;
-    }
-    return this.emit(this.result.typeDefinitions[slotType].resource ? "move" : "load",slotType,[],slot,-1,"",id);
   }
   // new Map(otro) y new Set(otro): primero, la lista de sus valores.
   entriesOf(id: number, collection: string): number {
@@ -1824,12 +1916,15 @@ export class IrLowering {
       this.implementation(expected,actual,id); const seen: number = this.local(-1,expected,false,id); this.track(seen);
       this.emit("store",-1,[this.emit("convert",expected,[this.emit("load",actual,[],p,-1,"",id)],-1,-1,"",id)],seen,-1,"",id); return seen;
     }
+    // u: Animal | string, tras instanceof Dog: la alternativa Animal, vista como Dog.
+    if (this.tree.any && shape.kind == "sum" && !shape.arguments.includes(expected) && this.sharedKind(expected)) for (const part of shape.arguments) if (this.sharedKind(part) && irClassOf(this.result,this.result.typeDefinitions[expected].arguments[0],this.result.typeDefinitions[part].arguments[0])) return this.projection(this.projection(p,"checkedView",part,-1,-1,id),"checkedView",expected,-1,-1,id);
     if (["union","sum"].includes(shape.kind)) return shape.arguments.includes(expected) ? this.projection(p,"checkedView",expected,-1,-1,id) : p;
     if (shape.kind == "interface" && shape.methods.length > 0 && this.result.typeDefinitions[expected].kind == "record") return this.projection(p,"checkedView",expected,-1,-1,id);
     if (shape.kind != "Optional" || shape.arguments.length != 1) return p;
     const inner: number = shape.arguments[0];
+    if (this.refs && inner != expected && this.sharedKind(inner) && this.sharedKind(expected)) return this.optionalUnionView(this.projection(p,"checkedView",inner,-1,-1,id),expected,id);
     if (inner == expected || !["union","sum"].includes(this.result.typeDefinitions[inner].kind)) return p;
-    const present: number = this.projection(p,"checkedView",inner,-1,-1,id); return this.result.typeDefinitions[inner].kind == "union" || this.result.typeDefinitions[inner].arguments.includes(expected) ? this.projection(present,"checkedView",expected,-1,-1,id) : present;
+    const present: number = this.projection(p,"checkedView",inner,-1,-1,id); return this.result.typeDefinitions[inner].kind == "union" || this.result.typeDefinitions[inner].arguments.includes(expected) ? this.projection(present,"checkedView",expected,-1,-1,id) : this.tree.any ? this.optionalUnionView(present,expected,id) : present;
   }
   // Lo que hay en un T | undefined ya comprobado, o en la alternativa ya conocida de una unión.
   presentView(p: number, expected: number, id: number): number {
@@ -1968,6 +2063,11 @@ export class IrLowering {
     if (this.mutatedPlace < 0) this.fail(id,"Llamada encadenada sin receptor modificable");
     return this.mutatedPlace;
   }
+  restArgument(formal: string, position: number, values: number[], positions: number[], spread: boolean[], id: number): number {
+    const restType: number = this.typeId(formal.slice(3,formal.length),id); const arrayType: number = this.sharedKind(restType) ? this.result.typeDefinitions[restType].arguments[0] : restType; let items: number[] = []; let names: string[] = [];
+    for (let a: number = 0; a < values.length; a = a+1) if (positions[a] == position) { items.push(spread[a] ? this.convert(this.unshared(values[a],id),arrayType,id) : this.convert(values[a],this.result.typeDefinitions[arrayType].arguments[0],id)); names.push(spread[a] ? "spread" : "value"); }
+    const value: number = this.emit("aggregate",arrayType,items,-1,-1,"",id); this.setNames(names); return restType == arrayType ? value : this.convert(value,restType,id);
+  }
   // Un generador guarda 'this' prestado: el rc<T> más cercano del que cuelga su objeto se retiene en una
   // variable oculta, así sigue vivo aunque quien lo recorre cambie el original.
   retainOwner(receiver: number, id: number): void {
@@ -1981,7 +2081,13 @@ export class IrLowering {
       at = this.childOf(at,this.kindOf(at) == NodeKind.UnaryExpression ? EdgeRole.Operand : EdgeRole.Object);
     }
   }
+  // super.m(…): el método del padre, sin mirar si se ha redefinido.
+  superCall(id: number, typeId: number): number {
+    const base: string = memoryValue(this.resolved(this.checked.files[this.module].receivers[id])); const own: number = this.expression(bindingChild(this.node(id),EdgeRole.Object)); const slot: number = this.local(-1,this.typeId("rc<"+base+">",id),false,id); this.track(slot);
+    this.emit("store",-1,[this.convert(own,this.typeId("rc<"+base+">",id),id)],slot,-1,"",id); return this.call(id,typeId,this.projection(slot,"deref",this.typeId(base,id),-1,-1,id));
+  }
   methodCall(id: number, typeId: number): number {
+    if (this.tree.any && this.attributeOf(id,AttributeKind.Method).startsWith("$super.")) return this.attributeOf(id,AttributeKind.Method) == "$super." ? this.superConstruct(id) : this.superCall(id,typeId);
     const n = this.node(id); const receiver: number = bindingChild(n,EdgeRole.Object); const member: number = this.checked.files[this.module].members[id];
     if (member >= 0 && this.binding.symbols[member].kind == "UnionVariant") return this.unionConstructor(id,typeId);
     // Namespace member calls retain their resolved source function identity.
@@ -2000,16 +2106,19 @@ export class IrLowering {
       return this.call(id,typeId,-1,callable);
     }
     const resolvedReceiver: string = memoryValue(this.resolved(this.checked.files[this.module].receivers[id]));
-    if (member >= 0 && this.binding.symbols[member].kind == "InterfaceMethod") {
-      const actual: number = this.memberFor(resolvedReceiver,n.get(AttributeKind.Method),this.resolved(this.checked.files[this.module].signatures[id]));
+    // Un método que alguna hija redefine se busca por la clase del objeto, como el de una interfaz.
+    const redefined: boolean = member >= 0 && this.binding.symbols[member].kind == "ClassMethod" && this.tree.overridden(member);
+    if (member >= 0 && (redefined || this.binding.symbols[member].kind == "InterfaceMethod")) {
+      const actual: number = redefined ? -1 : this.memberFor(resolvedReceiver,n.get(AttributeKind.Method),this.resolved(this.checked.files[this.module].signatures[id]));
       if (actual >= 0 && this.binding.symbols[actual].kind == "ClassMethod") { const method = this.binding.symbols[actual]; return this.call(id,typeId,this.unwrappedPlace(receiver,this.typeId(resolvedReceiver,id)),-1,method.node,method.module); }
       const p: number = this.unwrappedPlace(receiver,this.typeId(resolvedReceiver,id));
       let operands: number[] = [];
       if (this.refs) { const self: number = this.holder(p,id); if (self >= 0) operands.push(self); } if (operands.length == 0) operands.push(this.emit("address",this.typeId("ref<"+resolvedReceiver+">",id),[],p,-1,"",id));
       const signature: string = this.resolved(this.checked.files[this.module].signatures[id]); const formals: string[] = functionParams(signature);
-      let values: number[] = []; let positions: number[] = [];
-      for (const e of n.edges) if (e.role == EdgeRole.Args) { const at: number = this.checked.files[this.module].argumentParameters[e.node] >= 0 ? this.checked.files[this.module].argumentParameters[e.node] : values.length; positions.push(at); values.push(this.argumentValue(e.node,formals[at])); }
-      for (let at: number = 0; at < formals.length; at = at+1) { const position: number = irIndex(positions,at); if (position < 0) {
+      let values: number[] = []; let positions: number[] = []; let spread: boolean[] = [];
+      for (const e of n.edges) if (e.role == EdgeRole.Args) { const at: number = this.checked.files[this.module].argumentParameters[e.node] >= 0 ? this.checked.files[this.module].argumentParameters[e.node] : values.length; positions.push(at); values.push(at < formals.length && formals[at].startsWith("...") ? (this.refs && this.kindOf(e.node) == NodeKind.SpreadElement ? this.unshared(this.expression(e.node),e.node) : this.expression(e.node)) : this.argumentValue(e.node,formals[at])); spread.push(this.kindOf(e.node) == NodeKind.SpreadElement); }
+      for (let at: number = 0; at < formals.length; at = at+1) { if (this.refs && formals[at].startsWith("...")) { operands.push(this.restArgument(formals[at],at,values,positions,spread,id)); continue; }
+        const position: number = irIndex(positions,at); if (position < 0) {
         // m(a, veces?) llamado como m(a): el opcional que falta es undefined.
         const missing: number = this.typeId(formals[at],id); if (this.result.typeDefinitions[missing].kind == "Optional") { operands.push(this.emit("none",missing,[],-1,-1,"",id)); continue; }
         this.fail(id,"Argumento de interfaz ausente"); return -1;
@@ -2065,7 +2174,7 @@ export class IrLowering {
       }
     }
     const formals: string[] = functionParams(this.resolved(this.checked.files[this.module].signatures[id])); let at: number = 0;
-    for (const e of n.edges) if (e.role == EdgeRole.Args) { let value: number = this.expression(e.node); if (at < formals.length && !formals[at].startsWith("...")) value = this.convert(value,this.typeId(formals[at],id),id); operands.push(value); if (functionClose(this.result.types[this.valueType(value)]) >= 0) effects.push("invoke"); at = at+1; }
+    for (const e of n.edges) if (e.role == EdgeRole.Args) { let value: number = this.expression(e.node); if (this.refs && this.kindOf(e.node) == NodeKind.SpreadElement) value = this.unshared(value,e.node); if (at < formals.length && !formals[at].startsWith("...")) value = this.convert(value,this.typeId(formals[at],id),id); operands.push(value); if (functionClose(this.result.types[this.valueType(value)]) >= 0) effects.push("invoke"); at = at+1; }
     if (mutatedPlace >= 0) { let ordered: number[] = [this.emit("address",this.typeId("ref<"+mutatedType+">",id),[],mutatedPlace,-1,"",id)]; for (const operand of operands) ordered.push(operand); operands = ordered; }
     this.mutatedPlace = mutatedPlace;
     const base: string = receiverType.startsWith("!") ? receiverType : genericBase(memoryValue(receiverType)) != "" ? genericBase(memoryValue(receiverType)) : receiverType.endsWith("[]") ? "array" : receiverType;
@@ -2091,6 +2200,9 @@ export class IrLowering {
   }
   memberValue(id: number, typeId: number): number {
     const n = this.node(id); const symbol: number = this.checked.files[this.module].members[id];
+    if (symbol < 0 && this.checked.files[this.module].receivers[id] == "!Math" && ["PI","E"].includes(n.get(AttributeKind.Member))) return this.emit("constant",typeId,[],-1,-1,n.get(AttributeKind.Member) == "PI" ? "3.141592653589793" : "2.718281828459045",id);
+    // Shape.compare como valor: un método static es una función.
+    if (symbol >= 0 && this.binding.symbols[symbol].kind == "ClassMethod" && this.graph.modules[this.binding.symbols[symbol].module].cached.result.ast.nodes[this.binding.symbols[symbol].node].get(AttributeKind.IsStatic) == "true") return this.closureValue(this.binding.symbols[symbol].module,this.binding.symbols[symbol].node,this.result.types[typeId],id);
     if (symbol >= 0 && this.binding.symbols[symbol].kind == "EnumMember") {
       const member = this.binding.symbols[symbol]; const declaration = this.graph.modules[member.module].cached.result.ast.nodes[member.node];
       const value = this.graph.modules[member.module].cached.result.ast.nodes[bindingChild(declaration,EdgeRole.Value)];
@@ -2548,16 +2660,8 @@ export class IrLowering {
           const symbol: number = this.binding.files[this.module].declarations[e.node]; const p = this.node(e.node);
           const slot: number = this.local(symbol,this.result.functions[f].parameterTypes[parameter],true,e.node); this.track(slot); parameter = parameter+1;
         }
-        if (this.result.functions[f].receiverType >= 0 && this.attributeOf(id,AttributeKind.Name) == "constructor") {
-          const receiverPlace: number = this.result.functions[f].captureTypes.length; const shapeType: number = this.result.typeDefinitions[this.result.functions[f].receiverType].arguments[0];
-          const root: number = this.projection(receiverPlace,"deref",shapeType,-1,-1,id);
-          for (const e of this.node(id).edges) if (e.role == EdgeRole.Params && this.attributeOf(e.node,AttributeKind.ParameterProperty) == "true") {
-            const name: string = this.attributeOf(e.node,AttributeKind.Name); let field: number = -1; for (let at: number = 0; at < this.result.typeDefinitions[shapeType].names.length; at = at+1) if (this.result.typeDefinitions[shapeType].names[at] == name) field = at;
-            const symbol: number = this.binding.files[this.module].declarations[e.node]; const parameterType: number = this.typeId(this.checked.files[this.module].types[e.node],e.node);
-            const value: number = this.emit(this.result.typeDefinitions[parameterType].resource ? "move" : "load",parameterType,[],this.place(symbol,e.node),-1,"",e.node);
-            if (field >= 0) this.emit("store",-1,[value],this.projection(root,"field",this.result.typeDefinitions[shapeType].fields[field],-1,field,id),-1,"",id);
-          }
-        }
+        // En una clase hija, después de super(…).
+        if (this.result.functions[f].receiverType >= 0 && this.attributeOf(id,AttributeKind.Name) == "constructor" && this.tree.base(this.result.types[this.result.typeDefinitions[this.result.functions[f].receiverType].arguments[0]]) == "") this.parameterFields(id);
         const body: number = this.childOf(id,EdgeRole.Body);
         if (body >= 0 && this.kindOf(body) != NodeKind.BlockStatement) { const value: number = this.expression(body); if (value < 0 && this.checked.files[this.module].types[body] == "never") this.terminate("unreachable",-1,[],id); else if (value >= 0 && this.result.types[this.result.functions[f].bodyReturns] == "void") {
           // (x) => xs.push(x) como () => void: el valor se descarta.
@@ -2576,7 +2680,7 @@ export class IrLowering {
         else this.terminate("unreachable",-1,[],id);
       }
       let changed: boolean = true;
-      while (changed) { const before: number = this.result.dispatches.length+this.variantCount(); this.eventPairs(id); for (let at: number = 0; at < this.interfaceFrom.length; at = at+1) this.implementation(this.interfaceFrom[at],this.interfaceTo[at],id); for (let at: number = 0; at < this.sharedFrom.length; at = at+1) this.sharedImplementation(this.sharedFrom[at],this.sharedTo[at],id); changed = this.result.dispatches.length+this.variantCount() != before; }
+      while (changed) { const before: number = this.result.dispatches.length+this.variantCount(); this.eventPairs(id); if (this.tree.any) this.closeClasses(id); for (let at: number = 0; at < this.interfaceFrom.length; at = at+1) this.implementation(this.interfaceFrom[at],this.interfaceTo[at],id); for (let at: number = 0; at < this.sharedFrom.length; at = at+1) this.sharedImplementation(this.sharedFrom[at],this.sharedTo[at],id); changed = this.result.dispatches.length+this.variantCount() != before; }
     }
     if (trace) progressDetail("frontend: IR: ordenando módulos ("+(Date.now()-started)+" ms)");
     for (const file of this.graph.workers) { let worker: IrWorker = new IrWorker(file); worker.initializationOrder = this.threadOrder(file); worker.finalizationOrder = this.finalizers(worker.initializationOrder); this.result.workers.push(worker); }
@@ -2586,7 +2690,7 @@ export class IrLowering {
     for (let f: number = 0; f < this.result.functions.length; f = f+1) if (this.result.functions[f].asynchronous) { for (let value: number = 0; value < this.result.functions[f].values.length; value = value+1) this.result.functions[f].frameValues.push(value); for (let place: number = 0; place < this.result.functions[f].places.length; place = place+1) if ((this.result.functions[f].places[place].base) < 0 && (this.result.functions[f].places[place].global) < 0) this.result.functions[f].framePlaces.push(place); }
     if (trace) progressDetail("frontend: IR: preservando contratos ("+(Date.now()-started)+" ms)");
     if (this.result.diagnostics.length == 0) this.result = preserveContracts(this.graph,this.checked,this.result);
-    if (!this.refs) this.inspected();
+    this.inspected();
     if (this.refs) { let classes: string[] = []; for (let sid: number = 0; sid < this.binding.symbols.length; sid = sid+1) { const s = this.binding.symbols[sid]; if (s.kind == "ClassDeclaration" && s.module >= 0) { classes.push(this.checked.symbolIds[sid]); classes.push((this.graph.modules[s.module].refObjects ? "ref " : "value ")+s.name); } } const root: rc<IrSource> = new IrSource("","",this.graph.entry,-1,0,0); this.result.annotations.push(new IrAnnotation(root,root,"refObjects",classes)); }
     if (this.result.diagnostics.length == 0 && this.graph.library != "" && this.usesWorkers()) this.result = linkWorkers(this.result,workerLibrary(this.graph.library));
     let blockCount:number=0;for(const functionIr of this.result.functions)blockCount=blockCount+functionIr.blocks.length;
