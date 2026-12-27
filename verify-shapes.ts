@@ -163,7 +163,7 @@ export function verifyShapeInstruction(project: constRef<IrProject>, f: constRef
       let found: boolean = false; for (let field: number = 0; field < shape.names.length; field = field+1) if (shape.names[field] == i.names[at] && irAssignable(project,f.values[i.operands[at]],shape.fields[field],0)) found = true;
       if (!found) return "Campo de registro incompatible"; seen.push(i.names[at]);
     }
-    for (let field: number = 0; field < shape.names.length; field = field+1) if (shape.names[field] != "kind" && shape.names[field] != shape.discriminator && !seen.includes(shape.names[field]) && project.typeDefinitions[shape.fields[field]].kind != "Optional") return "Campo requerido ausente";
+    for (let field: number = 0; field < shape.names.length; field = field+1) if (shape.names[field] != "kind" && shape.names[field] != shape.discriminator && !seen.includes(shape.names[field]) && !["Optional","any"].includes(project.typeDefinitions[shape.fields[field]].kind)) return "Campo requerido ausente";
     return "";
   }
   if (i.op == "property") {
