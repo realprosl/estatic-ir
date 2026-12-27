@@ -731,7 +731,8 @@ export class IrLowering {
     if (kind == NodeKind.NewExpression && this.isAny(typeId)) { const from: number = this.childOf(id,EdgeRole.Args); return this.anyCall(genericBase(memoryValue(this.resolved(this.checked.files[this.module].types[id]))) == "Set" ? "newSet" : "newMap",any,[from < 0 ? this.toAny(-1,id) : this.anyValue(from)],"",id); }
     if (kind == NodeKind.SpreadElement && this.dyn(this.childOf(id,EdgeRole.Expression))) return this.convert(this.toAny(this.expression(this.childOf(id,EdgeRole.Expression)),id),typeId,id);
     if (kind == NodeKind.UnaryExpression) {
-      const op: string = n.get(AttributeKind.Operator); const operand: number = this.childOf(id,EdgeRole.Operand); if (!["typeof","-","+","~","value!"].includes(op) || !this.dyn(operand)) return -2; const value: number = this.anyValue(operand);
+      const op: string = n.get(AttributeKind.Operator); const operand: number = this.childOf(id,EdgeRole.Operand); if (op == "typeof" && !this.dyn(operand) && this.kindOf(operand) == NodeKind.IdentifierExpression && this.reference(operand) >= 0 && this.binding.symbols[this.reference(operand)].module >= 0 && localValue(this.binding.symbols[this.reference(operand)].kind)) { const held: number = this.anyPlace(this.place(this.reference(operand),operand),id); if (held >= 0) return this.anyPure("typeof",typeId,[this.emit("load",any,[],held,-1,"",id)],"",id); }
+      if (!["typeof","-","+","~","value!"].includes(op) || !this.dyn(operand)) return -2; const value: number = this.anyValue(operand);
       return op == "value!" ? this.convert(value,typeId,id) : op == "typeof" ? this.anyPure("typeof",typeId,[value],"",id) : this.convert(this.anyCall("unary",any,[value],op,id),typeId,id);
     }
     if (kind == NodeKind.TemplateLiteralExpression) return -2;
@@ -812,7 +813,7 @@ export class IrLowering {
   }
   anyIteration(id: number, source: number): void {
     const n = this.node(id); const any: number = this.anyId(id); const binding: number = this.childOf(id,EdgeRole.Binding); const bindingType: number = this.typeId(this.checked.files[this.module].types[binding],binding); const awaited: boolean = n.get(AttributeKind.Await) == "true";
-    const cursor: number = this.keepAny(this.anyCall("iterate",any,[this.anyValue(source)],n.kind == NodeKind.ForInStatement ? "in" : "of",id),id); const target: number = this.local(this.binding.files[this.module].declarations[binding],bindingType,false,binding);
+    const cursor: number = this.keepAny(this.anyCall("iterate",any,[this.anyValue(source)],n.kind == NodeKind.ForInStatement ? "in" : [NodeKind.IdentifierExpression,NodeKind.MemberExpression].includes(this.kindOf(source)) ? "of "+this.shownCallee(source) : "of ",id),id); const target: number = this.local(this.binding.files[this.module].declarations[binding],bindingType,false,binding);
     const test: number = this.newBlock(id); const body: number = this.newBlock(id); const end: number = this.newBlock(id); this.terminate("jump",-1,[test],id); this.block = test; this.terminate("branch",this.anyCall("step",this.typeId("boolean",id),[this.emit("load",any,[],cursor,-1,"",id)],"",id),[body,end],id);
     this.block = body; let value: number = this.anyPure("current",any,[this.emit("load",any,[],cursor,-1,"",id)],"",id); if (awaited) value = this.suspendTask(id,this.anyCall("await",this.typeId("Promise<any>",id),[value],"",id),any);
     this.freshCell(target,"",id); this.emit("store",-1,[this.convert(value,bindingType,id)],target,-1,"",id); this.cleanupScopes.push(new IrCleanupScope()); this.track(target); this.breakTargets.push(end); this.continueTargets.push(test); this.breakDepths.push(this.cleanupScopes.length-1); this.continueDepths.push(this.cleanupScopes.length-1);
