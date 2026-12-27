@@ -596,7 +596,7 @@ test("etsc analiza, emite IR, construye y ejecuta",()=>{
  p=command([source,"--check"]);assert.equal(p.status,0,p.stderr);
  writeFileSync(source,'import { exitProcess } from "estatic:process";exitProcess(7);');p=command(["run",source,"-o",cpp,"--binary",binary]);assert.equal(p.status,7,p.stderr);
  writeFileSync(source,'let n:number="bad";');p=command([source,"--check"]);assert.equal(p.status,1);assert.match(p.stderr,/error\[/);
- assert.equal(command(["--unknown"]).status,2);assert.equal(command(["--version"]).status,0);assert.equal(command(["--help"]).status,0);
+ assert.equal(command(["--no-existe"]).status,2);assert.equal(command(["--version"]).status,0);assert.equal(command(["--help"]).status,0);
 });
 
 test("etsc usa la configuración del proyecto y pasa alias y raíces al cargador",()=>{

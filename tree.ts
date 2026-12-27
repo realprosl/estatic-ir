@@ -79,6 +79,7 @@ class TreeShaker {
     let report: TreeReport = new TreeReport(this.project.functions.length,this.project.globals.length);
     this.reach(this.project.entry); for (const id of this.project.initializationOrder) this.reach(id); for (const id of this.project.finalizationOrder) this.reach(id);
     for (const module of this.project.modules) { this.reach(module.initializer); this.reach(module.finalizer); }
+    for (const d of this.project.dispatches) if (this.project.typeDefinitions[d.interfaceType].kind == "any") this.method(d.name,d.signature);
     if (shared) for (const a of this.project.annotations) if (a.name == "dlexport") for (let k: number = 0; k < this.project.functions.length; k = k+1) if (this.targets(a,this.project.functions[k])) this.reach(k);
     for (let at: number = 0; at < this.queue.length; at = at+1) this.visit(this.queue[at]);
     this.prune(report); return report;
