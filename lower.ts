@@ -634,6 +634,8 @@ export class IrLowering {
   // Cada clase del programa que cumple una de esas interfaces vale como ella, y los métodos que se llaman por su nombre se preparan.
   anyPairs(id: number): void {
     if (!this.typeIndex.has("any")) return;
+    // x.total con un get total() { … }: el accesor se pide con su nombre.
+    if (!this.anySeen.has("accessors")) { this.anySeen.add("accessors"); for (const symbol of this.binding.symbols) if (symbol.kind == "ClassMethod" && (symbol.name.startsWith("get ") || symbol.name.startsWith("set "))) this.anyNames.add(symbol.name); }
     const count: number = this.result.typeDefinitions.length;
     for (let i: number = 0; i < this.anyInterfaces.length; i = i+1) {
       const to: number = this.anyInterfaces[i]; const wanted = this.result.typeDefinitions[to]; if (this.refs && wanted.methods.length == 0 && !wanted.variants.includes(to)) this.result.typeDefinitions[to].variants.push(to);
@@ -711,9 +713,14 @@ export class IrLowering {
     return started ? this.emit("load",this.anyId(id),[],keyed,-1,"",id) : this.anyRecord(values,names,id);
   }
   anyRecord(values: number[], names: string[], id: number): number { const result: number = this.anyCall("object",this.anyId(id),values,"",id); this.setNames(names); return result; }
+  // ¿Hay algún valor dinámico en esta operación o en lo que recibe? Un programa que no los usa no nombra el tipo.
+  touchesAny(id: number, depth: number): boolean {
+    if (this.dyn(id)) return true; const symbol: number = [NodeKind.IdentifierExpression,NodeKind.CallExpression].includes(this.kindOf(id)) ? this.reference(id) : -1; if (symbol >= 0 && dynamicType(this.resolved(this.checked.symbolTypes[symbol]))) return true; if (depth == 0) return false;
+    for (const e of this.node(id).edges) if (this.touchesAny(e.node,depth-1)) return true; return this.kindOf(id) == NodeKind.MemberCallExpression && this.checked.files[this.module].receivers[id] == "Console" && this.spreadShape(id,EdgeRole.Args).includes("s");
+  }
   // Expresiones con un valor dinámico; -2 si no es una de ellas (se baja como siempre).
   dynamicLower(id: number, typeId: number): number {
-    const n = this.node(id); const kind: NodeKind = n.kind; const any: number = this.anyId(id); const flag: number = this.typeId("boolean",id);
+    if (!this.touchesAny(id,2)) return -2; const n = this.node(id); const kind: NodeKind = n.kind; const any: number = this.anyId(id); const flag: number = this.typeId("boolean",id);
     if ([NodeKind.MemberExpression,NodeKind.MemberCallExpression,NodeKind.IndexExpression].includes(kind)) {
       const object: number = this.childOf(id,EdgeRole.Object); if (this.reference(id) >= 0) return -2; const receiver: string = this.checked.files[this.module].receivers[id];
       if (receiver == "Console" && kind == NodeKind.MemberCallExpression && this.spreadShape(id,EdgeRole.Args).includes("s")) return this.anyCall("print",typeId,[this.anyCall("array",any,this.anyArguments(id),this.spreadShape(id,EdgeRole.Args),id)],"console."+n.get(AttributeKind.Method),id);
