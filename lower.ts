@@ -1855,8 +1855,9 @@ export class IrLowering {
     if (shape.kind == "interface" && shape.methods.length > 0 && this.result.typeDefinitions[expected].kind == "record") return this.projection(p,"checkedView",expected,-1,-1,id);
     if (shape.kind != "Optional" || shape.arguments.length != 1) return p;
     const inner: number = shape.arguments[0];
+    if (this.refs && inner != expected && this.sharedKind(inner) && this.sharedKind(expected)) return this.optionalUnionView(this.projection(p,"checkedView",inner,-1,-1,id),expected,id);
     if (inner == expected || !["union","sum"].includes(this.result.typeDefinitions[inner].kind)) return p;
-    const present: number = this.projection(p,"checkedView",inner,-1,-1,id); return this.result.typeDefinitions[inner].kind == "union" || this.result.typeDefinitions[inner].arguments.includes(expected) ? this.projection(present,"checkedView",expected,-1,-1,id) : present;
+    const present: number = this.projection(p,"checkedView",inner,-1,-1,id); return this.result.typeDefinitions[inner].kind == "union" || this.result.typeDefinitions[inner].arguments.includes(expected) ? this.projection(present,"checkedView",expected,-1,-1,id) : this.tree.any ? this.optionalUnionView(present,expected,id) : present;
   }
   // Lo que hay en un T | undefined ya comprobado, o en la alternativa ya conocida de una unión.
   presentView(p: number, expected: number, id: number): number {
@@ -2112,6 +2113,7 @@ export class IrLowering {
   }
   memberValue(id: number, typeId: number): number {
     const n = this.node(id); const symbol: number = this.checked.files[this.module].members[id];
+    if (symbol < 0 && this.checked.files[this.module].receivers[id] == "!Math" && ["PI","E"].includes(n.get(AttributeKind.Member))) return this.emit("constant",typeId,[],-1,-1,n.get(AttributeKind.Member) == "PI" ? "3.141592653589793" : "2.718281828459045",id);
     // Shape.compare como valor: un método static es una función.
     if (symbol >= 0 && this.binding.symbols[symbol].kind == "ClassMethod" && this.graph.modules[this.binding.symbols[symbol].module].cached.result.ast.nodes[this.binding.symbols[symbol].node].get(AttributeKind.IsStatic) == "true") return this.closureValue(this.binding.symbols[symbol].module,this.binding.symbols[symbol].node,this.result.types[typeId],id);
     if (symbol >= 0 && this.binding.symbols[symbol].kind == "EnumMember") {
