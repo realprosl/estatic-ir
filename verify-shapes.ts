@@ -49,7 +49,7 @@ export function irAssignable(project: constRef<IrProject>, from: number, to: num
     // Los parámetros de más, solo si pueden faltar.
     if (a.arguments.length == 0 || b.arguments.length == 0) return false;
     for (let p: number = 0; p < a.arguments.length-1; p = p+1) if (p >= b.arguments.length-1 ? project.typeDefinitions[a.arguments[p]].kind != "Optional" : !irAssignable(project,b.arguments[p],a.arguments[p],depth+1)) return false;
-    return irAssignable(project,a.arguments[a.arguments.length-1],b.arguments[b.arguments.length-1],depth+1);
+    return (project.refObjects && project.types[b.arguments[b.arguments.length-1]] == "void") || irAssignable(project,a.arguments[a.arguments.length-1],b.arguments[b.arguments.length-1],depth+1);
   }
   if (["Optional","Result"].includes(a.kind) && a.kind == b.kind && a.arguments.length == b.arguments.length) { for (let at: number = 0; at < a.arguments.length; at = at+1) if (!irAssignable(project,a.arguments[at],b.arguments[at],depth+1)) return false; return true; }
   if (b.kind == "readonly" && b.arguments.length == 1) return irAssignable(project,from,b.arguments[0],depth+1);
