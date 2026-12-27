@@ -89,7 +89,7 @@ function constructed(project: constRef<IrProject>, f: number, value: number): bo
 function keepsAddress(project: constRef<IrProject>, typeId: number, seen: number[]): boolean {
   if (typeId < 0) return true; if (seen.includes(typeId)) return false;
   const kind: string = project.typeDefinitions[typeId].kind;
-  if (!["scalar","literal","enum","array","fixedArray","tuple","record","Optional","Result","Map","Set","union","variant","sum","rc","constRc","weak"].includes(kind)) return true;
+  if (!["scalar","literal","enum","array","fixedArray","tuple","record","Optional","Result","Map","Set","WeakMap","WeakSet","union","variant","sum","rc","constRc","weak"].includes(kind)) return true;
   let visited: number[] = [...seen,typeId];
   for (const part of project.typeDefinitions[typeId].arguments) if (keepsAddress(project,part,visited)) return true;
   for (const part of project.typeDefinitions[typeId].fields) if (keepsAddress(project,part,visited)) return true;
