@@ -12,6 +12,11 @@ export function irAssignable(project: constRef<IrProject>, from: number, to: num
   // #236: a never solo se llega en código inalcanzable (lo comprobó el checker).
   if (project.types[to] == "never" || project.types[from] == "never") return true;
   const a = project.typeDefinitions[from]; const b = project.typeDefinitions[to];
+  if (b.kind == "Optional" && a.kind == "enum" && b.arguments.length == 1 && b.arguments[0] == from) return true;
+  // ("a" | "b")[] como string[]: en C++ son lo mismo.
+  if (project.refObjects && a.kind == "array" && b.kind == "array" && project.typeDefinitions[a.arguments[0]].kind == "literal" && project.typeDefinitions[a.arguments[0]].discriminatorType == b.arguments[0]) return true;
+  // Iterable<T> recibe una lista o una colección (lo comprobó el checker).
+  if (b.kind == "Generator" && b.arguments.length == 1 && ["array","Set","Map","scalar","rc"].includes(a.kind)) return true;
   if (project.refObjects) { const known: number = refAssignable(project,from,to,depth); if (known >= 0) return known == 1; }
   // Borrow widening preserves the exact pointee; it must never erase constness.
   if (["ref","constRef"].includes(b.kind)) return a.kind == "ref" && b.kind == "constRef" && a.arguments.length == 1 && b.arguments.length == 1 && a.arguments[0] == b.arguments[0];
@@ -41,9 +46,10 @@ export function irAssignable(project: constRef<IrProject>, from: number, to: num
   if (a.kind == "union" && a.variants.includes(to)) return true;
   if (a.kind == "sum" && a.arguments.includes(to)) return true;
   if (a.kind == "function" && b.kind == "function") {
-    if (a.arguments.length > b.arguments.length || a.arguments.length == 0) return false;
-    for (let p: number = 0; p < a.arguments.length-1; p = p+1) if (!irAssignable(project,b.arguments[p],a.arguments[p],depth+1)) return false;
-    return irAssignable(project,a.arguments[a.arguments.length-1],b.arguments[b.arguments.length-1],depth+1);
+    // Los parámetros de más, solo si pueden faltar.
+    if (a.arguments.length == 0 || b.arguments.length == 0) return false;
+    for (let p: number = 0; p < a.arguments.length-1; p = p+1) if (p >= b.arguments.length-1 ? project.typeDefinitions[a.arguments[p]].kind != "Optional" : !irAssignable(project,b.arguments[p],a.arguments[p],depth+1)) return false;
+    return (project.refObjects && project.types[b.arguments[b.arguments.length-1]] == "void") || irAssignable(project,a.arguments[a.arguments.length-1],b.arguments[b.arguments.length-1],depth+1);
   }
   if (["Optional","Result"].includes(a.kind) && a.kind == b.kind && a.arguments.length == b.arguments.length) { for (let at: number = 0; at < a.arguments.length; at = at+1) if (!irAssignable(project,a.arguments[at],b.arguments[at],depth+1)) return false; return true; }
   if (b.kind == "readonly" && b.arguments.length == 1) return irAssignable(project,from,b.arguments[0],depth+1);

@@ -266,7 +266,7 @@ export class IrVerifier {
         if ((p.base) < 0 || p.base >= place) this.error(p.source,"Base de proyección inválida");
         else { const parent: number = f.places[p.base].typeId; const shape = this.project.typeDefinitions[parent];
           if (p.kind == "field" && ((p.field) < 0 || p.field >= shape.fields.length || shape.fields[p.field] != p.typeId)) this.error(p.source,"Campo proyectado incompatible");
-          else if (p.kind == "index" && ((p.index) < 0 || !this.value(f,p.index) || irElement(this.project,f,parent,p.index) != p.typeId)) this.error(p.source,"Índice proyectado incompatible");
+          else if (p.kind == "index" && ((p.index) < 0 || !this.value(f,p.index) || (irElement(this.project,f,parent,p.index) != p.typeId && !(parent >= 0 && ["interface","record"].includes(this.project.typeDefinitions[parent].kind) && this.project.typeDefinitions[parent].fields.includes(p.typeId))))) this.error(p.source,"Índice proyectado incompatible");
           else if (p.kind == "deref" && (!["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(shape.kind) || shape.arguments.length != 1 || shape.arguments[0] != p.typeId)) this.error(p.source,"Deref incompatible");
           else if (p.kind == "checkedView" && !irAssignable(this.project,parent,p.typeId,0) && !irAssignable(this.project,p.typeId,parent,0)) this.error(p.source,"Vista de narrowing incompatible");
           else if (!["field","index","deref","checkedView"].includes(p.kind)) this.error(p.source,"Clase de place desconocida");

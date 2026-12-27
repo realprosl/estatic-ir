@@ -285,11 +285,11 @@ test("IR C++ native aggregate fast paths survive seed synchronization",()=>{
 });
 test("IR C++ tipos derivados de un tipo importado y errores del resto de objeto",()=>{
  assert.equal(execute('import { User } from "./tipos";const p: Partial<User> = { age: 2 };const u: User = { name: "A", age: 3 };const { name, ...resto }: User = u;console.log(p.age ?? 0, name, resto.age);',{"tipos.ets":'export interface User { name: string; age: number }'}),"2 A 3\n");
- assert.throws(()=>ir('interface U { a: number; b: number }function hacer(): U { return { a: 1, b: 2 }; }const u = hacer();const { a, ...r } = u;print(a);'),/necesita el tipo de la fuente/);
+ assert.equal(execute('interface U { a: number; b: number }function hacer(): U { return { a: 1, b: 2 }; }const u = hacer();const { a, ...r } = u;console.log(a, r.b);'),"1 2\n");
  assert.throws(()=>ir('interface U { a: number }const p: Pick<U, "z"> = {};'),/no tiene el campo 'z'/);
 });
 test("IR C++ errores de Record y Object.values",()=>{
- assert.throws(()=>ir('const r: Record<string, number> = {};r["a"] += 1;'),/r\[k\] es V \| undefined/);
+ assert.equal(execute('const r: Record<string, number> = { a: 4 };r["a"] += 1;console.log(r["a"]);'),"5\n");
  assert.throws(()=>ir('const xs: number[] = [1];print("a" in xs);'),/'in' solo se admite/);
  assert.throws(()=>ir('interface P { a: number; b: string }const p: P = { a: 1, b: "x" };print(Object.values(p).length);'),/mismo tipo/);
 });

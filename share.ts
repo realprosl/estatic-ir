@@ -206,7 +206,7 @@ export class ObjectSharing {
     } else if (body.endsWith("[]") || ["Map","Set"].includes(genericBase(body))) {
       if (["concat"].includes(method)) made = this.unwrapped(signature,on,false);
       if (method == "entries") own = this.pairs(t,on);
-      else if (["map","filter","slice","splice","concat","flat","flatMap","toSorted","toReversed","toSpliced","with","keys","values"].includes(method)) own = sharedBody(shared);
+      else if (["map","filter","slice","splice","setLength","concat","flat","flatMap","toSorted","toReversed","toSpliced","with","keys","values"].includes(method)) own = genericBase(shared) == "Optional" ? "Optional<" + sharedBody(genericArguments(shared)[0]) + ">" : sharedBody(shared);
     } else if (!["Optional","Result","Promise","Generator","AsyncGenerator","weak","WeakMap","WeakSet"].includes(genericBase(body)) && body != "Console" && !semanticTuple(body)) { made = this.view(signature,false); own = this.view(t,false); }
     if (signature != "") this.checked.files[m].signatures[id] = made; this.convertTo(m,id,own);
   }
