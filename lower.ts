@@ -422,6 +422,7 @@ export class IrLowering {
   }
   materialize(id: number): number {
     const n = this.node(id);
+    if (!this.refs && n.kind == NodeKind.AssignmentExpression && this.mapIndex(bindingChild(n,EdgeRole.Target))) { this.fail(id,"r[k] = v sobre un Record solo se admite como sentencia"); return -1; }
     if (n.kind == NodeKind.AssignmentExpression || n.kind == NodeKind.CompoundAssignmentExpression) return this.assignmentPlace(id);
     if (this.chainCall(id)) return this.chainedPlace(id);
     // r["k"] de un Map y o?.x no son places: se guarda el valor en un temporal (estatic_ts#524).
@@ -1065,6 +1066,11 @@ export class IrLowering {
     if (kind == NodeKind.MemberCallExpression && this.chainCall(id)) { const p: number = this.chainedPlace(id); if (this.refs && p >= 0) { const same: number = this.holder(p,id); if (same >= 0) return same; } return p < 0 ? -1 : this.emit("load",this.result.functions[this.currentFunction].places[p].typeId,[],p,-1,"",id); }
     if (kind == NodeKind.MemberCallExpression) return this.methodCall(id,typeId);
     if (kind == NodeKind.IndexExpression && this.restIndex(id)) { const map: number = this.restPlace(bindingChild(n,EdgeRole.Object),id); return this.runtime("Map.get",typeId,[this.emit("borrow",this.typeId("constRef<"+this.result.types[this.result.functions[this.currentFunction].places[map].typeId]+">",id),[],map,-1,"constRef",id),this.expression(bindingChild(n,EdgeRole.Index))],id,["runtime"]); }
+    if (kind == NodeKind.IndexExpression && this.refs && this.mapIndex(id) && this.result.typeDefinitions[typeId].kind != "Optional") {
+      const wide: number = this.typeId("Optional<"+this.result.types[typeId]+">",id); const found: number = this.runtime("Map.get",wide,[this.mapReceiver(bindingChild(n,EdgeRole.Object),id),this.expression(bindingChild(n,EdgeRole.Index))],id,["runtime"]);
+      const held: number = this.local(-1,wide,false,id); this.emit("store",-1,[found],held,-1,"",id); this.track(held);
+      return this.emit("load",typeId,[],this.presentPlace(held,"No existe esa clave",id),-1,"",id);
+    }
     if (kind == NodeKind.IndexExpression && this.mapIndex(id)) return this.runtime("Map.get",typeId,[this.mapReceiver(bindingChild(n,EdgeRole.Object),id),this.expression(bindingChild(n,EdgeRole.Index))],id,["runtime"]);
     if (kind == NodeKind.IndexExpression) return this.emit("load",typeId,[],this.rootPlace(id),-1,"",id);
     if (kind == NodeKind.MemberExpression) return this.memberValue(id,typeId);
@@ -1133,7 +1139,7 @@ export class IrLowering {
       return this.binary(op,a,b,typeId,id);
     }
     if (kind == NodeKind.AssignmentExpression || kind == NodeKind.CompoundAssignmentExpression) {
-      if (this.mapIndex(bindingChild(n,EdgeRole.Target))) { this.fail(id,"r[k] = v sobre un Record solo se admite como sentencia"); return -1; }
+      if (!this.refs && this.mapIndex(bindingChild(n,EdgeRole.Target))) { this.fail(id,"r[k] = v sobre un Record solo se admite como sentencia"); return -1; }
       const p: number = this.assignmentPlace(id); if (p < 0) return -1;
       return this.result.typeDefinitions[typeId].kind == "ref" ? this.emit("borrow",typeId,[],p,-1,"ref",id) : this.emit("load",typeId,[],p,-1,"",id);
     }
@@ -1216,9 +1222,11 @@ export class IrLowering {
     if (this.mapIndex(target)) {
       const object: number = this.childOf(target,EdgeRole.Object); const mapType: string = memoryValue(this.resolved(this.checked.files[this.module].types[object]));
       const key: number = this.expression(this.childOf(target,EdgeRole.Index));
-      const value: number = this.convert(this.readValue(this.expression(bindingChild(n,EdgeRole.Value)),id),this.typeId(genericArguments(mapType)[1],id),id);
+      let value: number = this.convert(this.readValue(this.expression(bindingChild(n,EdgeRole.Value)),id),this.typeId(genericArguments(mapType)[1],id),id);
+      // (r[k] = v) como expresión vale v: compartido, es el mismo objeto que queda dentro.
+      let held: number = -1; if (this.refs) { held = this.local(-1,this.valueType(value),false,id); this.emit("store",-1,[value],held,-1,"",id); this.track(held); value = this.emit("load",this.result.functions[this.currentFunction].places[held].typeId,[],held,-1,"",id); }
       const p: number = this.unwrappedPlace(object,this.typeId(mapType,id)); if (p < 0) { this.fail(id,"Record sin place modificable"); return -1; }
-      this.runtime("Map.set",this.typeId("void",id),[this.emit("address",this.typeId("ref<"+mapType+">",id),[],p,-1,"",id),key,value],id,["runtime","mutate"]); return p;
+      this.runtime("Map.set",this.typeId("void",id),[this.emit("address",this.typeId("ref<"+mapType+">",id),[],p,-1,"",id),key,value],id,["runtime","mutate"]); return held >= 0 ? held : p;
     }
     let p: number = this.rootPlace(target); if (p < 0) return -1;
     const originalType: number = this.result.functions[this.currentFunction].places[p].typeId;
@@ -1365,12 +1373,15 @@ export class IrLowering {
   }
   // valor!: el place de lo que hay dentro, tras comprobar que está.
   requiredPlace(id: number): number {
-    const p: number = this.materialize(bindingChild(this.node(id),EdgeRole.Operand)); if (p < 0) return p; let place: number = p;
+    return this.presentPlace(this.materialize(bindingChild(this.node(id),EdgeRole.Operand)),"No hay valor: '!' sobre undefined",id);
+  }
+  presentPlace(p: number, message: string, id: number): number {
+    if (p < 0) return p; let place: number = p;
     let shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId];
     if (["ref","constRef","readonly"].includes(shape.kind)) { place = this.projection(place,"deref",shape.arguments[0],-1,-1,id); shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId]; }
     if (shape.kind != "Optional") return p;
     const source = this.source(id); const view: number = this.emit("borrow",this.typeId("constRef<"+this.result.types[this.result.functions[this.currentFunction].places[place].typeId]+">",id),[],place,-1,"constRef",id);
-    const present: number = this.emit("isPresent",this.typeId("boolean",id),[view],-1,-1,"No hay valor: '!' sobre undefined en " + source.file.slice(source.file.lastIndexOf("/")+1,source.file.length) + ":" + numberToString(this.node(id).start.line),id);
+    const present: number = this.emit("isPresent",this.typeId("boolean",id),[view],-1,-1,message + " en " + source.file.slice(source.file.lastIndexOf("/")+1,source.file.length) + ":" + numberToString(this.node(id).start.line),id);
     const yes: number = this.newBlock(id); const no: number = this.newBlock(id); this.terminate("branch",present,[yes,no],id); this.block = no; this.terminate("trap",-1,[],id); this.block = yes;
     return this.projection(place,"checkedView",shape.arguments[0],-1,-1,id);
   }
