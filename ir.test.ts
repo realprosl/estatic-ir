@@ -141,7 +141,7 @@ function execute(ir:any) {
         else if(i.op === "dropRemaining") access(i.place).write(undefined);
         else if(i.op === "dropValue" || i.op === "endBorrow") result=undefined;
         else if(i.op === "address") result={irref:true,...access(i.place)};
-        else if(i.op === "closure") result={closure:i.callee,environment:a};
+        else if(i.op === "closure") {const modes=ir.functions[i.callee].captureModes;const env:any[]=[];let at=0;result={closure:i.callee,environment:env};for(const mode of modes)env.push(mode==="self"?result:a[at++]);}
         else if(i.op === "callIndirect") result=call(a[0].closure,a.slice(1),a[0].environment);
         else if(i.op === "none") result={some:false};
         else if(i.op === "some") result={some:true,value:a[0]};
@@ -453,4 +453,11 @@ test("native IR preserves concrete identities for structural interface dispatch"
 });
 for(const mode of ["dispatch-callee","dispatch-missing","dispatch-signature","method-table"])test(`native IR verifier rejects ${mode}`,()=>{
  const ir=run(dispatchFixture,{},mode,1);assert(ir.diagnostics.some((d:any)=>d.code==="IR_INVALID"));
+});
+test("native IR lowers escaping self-recursive const closure with self capture mode",()=>{
+ const ir=run('function make(k:number):(n:number)=>number{const f=(n:number):number=>n<=0?k:1+f(n-1);return f;}const fn=make(10);print(fn(5));');
+ assert.equal(ir.diagnostics.length,0);
+ const closureFn=ir.functions.find((f:any)=>f.captureModes.includes("self"));
+ assert(closureFn,"espera captureMode self en IR");
+ assert.deepEqual(execute(ir),["15"]);
 });
