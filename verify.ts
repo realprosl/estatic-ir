@@ -137,8 +137,14 @@ export class IrVerifier {
     } else if (i.op == "closure") {
       if ((i.callee) < 0 || i.callee >= this.project.functions.length) this.error(i.source,"Closure sin destino");
       else { const target = this.project.functions[i.callee];
-        if (target.signature != this.project.types[i.typeId] || i.operands.length != target.captureTypes.length || !hasResult) this.error(i.source,"Entorno de closure incompatible");
-        for (let at: number = 0; at < i.operands.length && at < target.captureTypes.length; at = at+1) if (this.value(f,i.operands[at])) { const actual: number = f.values[i.operands[at]]; const shape = this.project.typeDefinitions[actual]; if (target.captureModes[at] != "value" ? shape.kind != "ref" || shape.arguments[0] != target.captureTypes[at] : actual != target.captureTypes[at]) this.error(i.source,"Tipo de captura incompatible"); }
+        let expected: number = 0; for (const mode of target.captureModes) if (mode != "self") expected = expected+1;
+        if (target.signature != this.project.types[i.typeId] || i.operands.length != expected || !hasResult) this.error(i.source,"Entorno de closure incompatible");
+        let opAt: number = 0;
+        for (let at: number = 0; at < target.captureTypes.length; at = at+1) {
+          if (target.captureModes[at] == "self") { if (target.captureTypes[at] != i.typeId) this.error(i.source,"Tipo de captura incompatible"); continue; }
+          if (opAt < i.operands.length && this.value(f,i.operands[opAt])) { const actual: number = f.values[i.operands[opAt]]; const shape = this.project.typeDefinitions[actual]; if (target.captureModes[at] != "value" ? shape.kind != "ref" || shape.arguments[0] != target.captureTypes[at] : actual != target.captureTypes[at]) this.error(i.source,"Tipo de captura incompatible"); }
+          opAt = opAt+1;
+        }
       }
     } else if (i.op == "interfaceCall") {
       if (!this.typeId(i.signature) || this.project.typeDefinitions[i.signature].kind != "function" || i.operands.length == 0 || !this.value(f,i.operands[0])) this.error(i.source,"Dispatch de interfaz sin firma/receptor");

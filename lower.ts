@@ -1813,6 +1813,7 @@ export class IrLowering {
   closureValue(owner: number, id: number, signature: string, source: number): number {
     const callee: number = this.ensureFunction(owner,id,signature); let captures: number[] = [];
     for (let at: number = 0; at < this.result.functions[callee].captureSymbols.length; at = at+1) {
+      if (this.result.functions[callee].captureModes[at] == "self") continue;
       let symbol: number = -1; for (let s: number = 0; s < this.checked.symbolIds.length; s = s+1) if (this.checked.symbolIds[s] == this.result.functions[callee].captureSymbols[at]) symbol = s;
       const typeId: number = this.result.functions[callee].captureTypes[at]; let argument: number = -1;
       if (this.result.functions[callee].captureModes[at] == "value") for (let a: number = this.argumentSymbols.length-1; a >= 0; a = a-1) if (this.argumentSymbols[a] == symbol && argument < 0) argument = this.argumentValues[a];
