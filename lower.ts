@@ -5,7 +5,7 @@ import { ModuleGraph, claimGraph, workerLibrary } from "../modules/index";
 import { linkWorkers } from "./workers";
 import { shareObjects, usesRefObjects } from "./share";
 import { BindingResult, bindingChild } from "../binder/index";
-import { semanticArray, literalTypeText, dynamicType, restPosition, awaitReturned, ClassTree, tupleRest, bytesType, typedArrayElement, CheckResult, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
+import { semanticArray, literalTypeText, dynamicType, restPosition, awaitReturned, ClassTree, tupleRest, bytesType, typedArrayElement, CheckResult, MetaNode, getMetaNodeIndex, collectVisibleFields, enclosingCallableInfo, formatMetaType, metaClassSymbol, sourceSliceOf, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
 import { AstNode, NodeKind, EdgeRole, AttributeKind, nodeKindName, operatorMethodNames } from "../parser/index";
 import { irNumericWidth, irNumericKind, irNumericSigned } from "./type-traits";
 import { finishBorrows } from "./borrows";
@@ -15,7 +15,7 @@ import { irAssignable, irClassOf } from "./verify-shapes";
 import { inferIntegers } from "./integers";
 import { directCalls } from "./direct-calls";
 import { moveLastUses } from "./last-use";
-import { progressDetail } from "../platform/index";
+import { progressDetail, readText } from "../platform/index";
 import { decodeEscapes } from "../lexer/index";
 
 function irIndex(values: number[], value: number): number { for (let i: number = 0; i < values.length; i = i+1) if (values[i] == value) return i; return -1; }
@@ -70,6 +70,8 @@ export class IrLowering {
   // Los try abiertos, la última instrucción que puede lanzar (su nodo, o -1) y el error del catch.
   tries: rc<IrTryFrame>[]; thrower: number; caught: number;
   cleanupScopes: IrCleanupScope[]; breakDepths: number[]; continueDepths: number[];
+  // Contexto de estatic:meta (#449): punto de llamada para callerName/callerLine/argText y salida de return en forEachField.
+  metaCallModules: number[]; metaCallNodes: number[]; metaReturnTargets: number[]; metaReturnDepths: number[];
   // Copias hechas para leer de una unión: escribir en ellas se perdería.
   readOnlyPlaces: number[]; readOnlyFields: IrDiscriminant[];
   receiverOverride: number; preparedArguments: number[]; preparedCall: number;
@@ -93,6 +95,7 @@ export class IrLowering {
     this.tries = []; this.thrower = -1; this.caught = -1; this.module = 0; this.currentFunction = -1; this.block = 0; this.symbols = []; this.breakTargets = []; this.continueTargets = [];
     this.overrideNodes = []; this.overridePlaces = []; this.neverFunctions = []; this.optionalActive = []; this.mutatedPlace = -1;
     this.cleanupScopes = []; this.breakDepths = []; this.continueDepths = []; this.readOnlyPlaces = []; this.readOnlyFields = [];
+    this.metaCallModules = []; this.metaCallNodes = []; this.metaReturnTargets = []; this.metaReturnDepths = [];
     this.receiverOverride = -1; this.preparedArguments = []; this.preparedCall = -1;
     this.argumentSymbols = []; this.argumentValues = [];
     this.functionModules = []; this.functionNodes = []; this.globalSymbols = []; this.orderState = [];
@@ -1210,6 +1213,12 @@ export class IrLowering {
   expression(id: number): number {
     if (id < 0) return -1; if (this.checked.files[this.module].settled.size > 0 && this.checked.files[this.module].settled.has(id)) return this.settledCall(id);
     for (let at: number = this.overrideNodes.length-1; at >= 0; at = at-1) if (this.overrideNodes[at] == id) return this.emit("load",this.result.functions[this.currentFunction].places[this.overridePlaces[at]].typeId,[],this.overridePlaces[at],-1,"",id);
+    const metaIdx: number = getMetaNodeIndex(this.checked.files[this.module],id);
+    if (metaIdx >= 0) {
+      const lowered: number = this.lowerMeta(id,metaIdx);
+      const conversion: string = this.checked.files[this.module].conversions[id];
+      return lowered >= 0 && conversion != "" && !["ref","constRef"].includes(memoryMode(conversion)) ? this.convert(lowered,this.typeId(conversion,id),id) : lowered;
+    }
     if (this.checked.files[this.module].constantStates[id] == "evaluated") { const known: number = this.evaluatedConstant(id); return this.refs ? this.convert(known,this.typeId(this.checked.files[this.module].conversions[id] != "" ? this.checked.files[this.module].conversions[id] : this.checked.files[this.module].types[id],id),id) : known; }
     if (this.checked.files[this.module].constantStates[id] == "json" && !this.refs) { const built: number = this.jsonConstant(id); if (built >= 0) return built; }
     // `undefined`: solo existe como valor de un T | undefined, es decir,
@@ -1228,6 +1237,139 @@ export class IrLowering {
     }
     let value: number = this.expressionInner(id);
     if (conversion != "" && !["ref","constRef"].includes(memoryMode(conversion))) value = this.convert(value,this.typeId(conversion,id),id); return value;
+  }
+  lowerMetaStringArray(items: string[], id: number): number {
+    const strType: number = this.typeId("string",id);
+    const plainArrType: number = this.typeId("string[]",id);
+    let values: number[] = [];
+    let names: string[] = [];
+    for (const item of items) {
+      values.push(this.emit("constant",strType,[],-1,-1,item,id));
+      names.push("value");
+    }
+    const built: number = this.emit("aggregate",plainArrType,values,-1,-1,"",id);
+    this.setNames(names);
+    const wantedType: number = this.typeId(this.checked.files[this.module].types[id],id);
+    return this.refs && wantedType != plainArrType ? this.convert(built,wantedType,id) : built;
+  }
+  lowerMeta(id: number, metaIdx: number): number {
+    const meta = this.checked.files[this.module].metaNodes[metaIdx];
+    const strType: number = this.typeId("string",id);
+    if (meta.kind == "string") return this.emit("constant",strType,[],-1,-1,meta.text,id);
+    if (meta.kind == "typeName" || meta.kind == "nameofType") {
+      const resolvedExpr: string = this.resolved(meta.typeExpr);
+      const shown: string = meta.text != "" && meta.typeExpr.indexOf("@",0) < 0 ? meta.text : formatMetaType(this.graph,this.binding,this.checked,resolvedExpr);
+      return this.emit("constant",strType,[],-1,-1,shown,id);
+    }
+    if (meta.kind == "stringArray") return this.lowerMetaStringArray(meta.items,id);
+    if (meta.kind == "fieldNames") {
+      const resolvedExpr: string = this.resolved(meta.typeExpr);
+      const fields = collectVisibleFields(this.graph,this.binding,this.checked,meta.targetModule,meta.targetNode,resolvedExpr);
+      let names: string[] = [];
+      for (const f of fields) names.push(f.name);
+      return this.lowerMetaStringArray(names,id);
+    }
+    if (meta.kind == "funcInfo") {
+      const fiSid: number = metaClassSymbol(this.graph,this.binding,"FuncInfo");
+      const piSid: number = metaClassSymbol(this.graph,this.binding,"ParamInfo");
+      const piPlain: string = "#" + numberToString(piSid);
+      const fiPlain: string = "#" + numberToString(fiSid);
+      const piPlainType: number = this.typeId(piPlain,id);
+      const fiPlainType: number = this.typeId(fiPlain,id);
+      const piArrFieldType: number = this.result.typeDefinitions[fiPlainType].fields[1];
+      const piArrPlainType: number = this.sharedKind(piArrFieldType) ? this.result.typeDefinitions[piArrFieldType].arguments[0] : piArrFieldType;
+      const piElemType: number = this.result.typeDefinitions[piArrPlainType].arguments[0];
+      const numType: number = this.typeId("number",id);
+      const boolType: number = this.typeId("boolean",id);
+
+      let paramVals: number[] = [];
+      let paramSlotNames: string[] = [];
+      for (const p of meta.params) {
+        const rec: number = this.emit("record",piPlainType,[
+          this.emit("constant",strType,[],-1,-1,p.name,id),
+          this.emit("constant",strType,[],-1,-1,p.typeName,id),
+          this.emit("constant",numType,[],-1,-1,numberToString(p.index),id),
+          this.emit("constant",boolType,[],-1,-1,p.hasDefault ? "true" : "false",id),
+          this.emit("constant",boolType,[],-1,-1,p.isRest ? "true" : "false",id)
+        ],-1,-1,"",id);
+        this.setNames(["name","type","index","hasDefault","isRest"]);
+        paramVals.push(piElemType != piPlainType ? this.convert(rec,piElemType,id) : rec);
+        paramSlotNames.push("value");
+      }
+      const paramsArrRaw: number = this.emit("aggregate",piArrPlainType,paramVals,-1,-1,"",id);
+      this.setNames(paramSlotNames);
+      const paramsArr: number = piArrFieldType != piArrPlainType ? this.convert(paramsArrRaw,piArrFieldType,id) : paramsArrRaw;
+      const fiRec: number = this.emit("record",fiPlainType,[
+        this.emit("constant",strType,[],-1,-1,meta.text,id),
+        paramsArr,
+        this.emit("constant",strType,[],-1,-1,meta.returnType,id),
+        this.emit("constant",boolType,[],-1,-1,meta.isAsync ? "true" : "false",id),
+        this.emit("constant",strType,[],-1,-1,meta.moduleName,id),
+        this.emit("constant",numType,[],-1,-1,numberToString(meta.line),id)
+      ],-1,-1,"",id);
+      this.setNames(["name","params","returnType","isAsync","module","line"]);
+      const wantedType: number = this.typeId(this.checked.files[this.module].types[id],id);
+      return this.refs && wantedType != fiPlainType ? this.convert(fiRec,wantedType,id) : fiRec;
+    }
+    if (meta.kind == "callerName" || meta.kind == "callerLine" || meta.kind == "argText") {
+      if (this.metaCallNodes.length == 0) {
+        this.fail(id,"callerName/callerLine/argText requiere un punto de llamada conocido");
+        return -1;
+      }
+      const siteMod: number = this.metaCallModules[this.metaCallModules.length - 1];
+      const siteNode: number = this.metaCallNodes[this.metaCallNodes.length - 1];
+      if (meta.kind == "callerName") {
+        const enc = enclosingCallableInfo(this.graph,this.binding,siteMod,siteNode);
+        return this.emit("constant",strType,[],-1,-1,enc.name,id);
+      }
+      if (meta.kind == "callerLine") {
+        const line: number = this.graph.modules[siteMod].cached.result.ast.nodes[siteNode].start.line;
+        return this.emit("constant",this.typeId("number",id),[],-1,-1,numberToString(line),id);
+      }
+      const callAst = this.graph.modules[siteMod].cached.result.ast.nodes[siteNode];
+      let at: number = 0;
+      let argNode: number = -1;
+      for (const edge of callAst.edges) if (edge.role == EdgeRole.Args) {
+        const pos: number = this.checked.files[siteMod].argumentParameters[edge.node] >= 0 ? this.checked.files[siteMod].argumentParameters[edge.node] : at;
+        if (pos == meta.paramIndex) {
+          const argAst = this.graph.modules[siteMod].cached.result.ast.nodes[edge.node];
+          argNode = argAst.kind == NodeKind.NamedArgumentExpression ? bindingChild(argAst,EdgeRole.Value) : edge.node;
+          break;
+        }
+        at = at + 1;
+      }
+      const fileText: string = argNode >= 0 ? readText(this.graph.modules[siteMod].file) : "";
+      const slice: string = argNode >= 0 ? sourceSliceOf(this.graph,siteMod,argNode,fileText) : "";
+      return this.emit("constant",strType,[],-1,-1,slice,id);
+    }
+    if (meta.kind == "forEachField") {
+      const objSymType: string = this.resolved(this.checked.symbolTypes[meta.objSym]);
+      const objTypeId: number = this.typeId(objSymType,id);
+      const objPlace: number = this.variable(meta.objSym,objTypeId,id);
+      const objVal: number = borrowedType(objSymType) ? this.argumentValue(meta.objArg,objSymType) : this.convert(this.expression(meta.objArg),objTypeId,id);
+      this.emit("store",-1,[objVal],objPlace,-1,"",id);
+      this.track(objPlace);
+      for (const step of meta.stepNodes) {
+        if (this.kindOf(step) == NodeKind.BlockStatement) {
+          const nextBlock: number = this.newBlock(step);
+          this.metaReturnTargets.push(nextBlock);
+          this.metaReturnDepths.push(this.cleanupScopes.length);
+          this.statement(step);
+          if (this.open()) this.terminate("jump",-1,[nextBlock],step);
+          this.metaReturnTargets.pop();
+          this.metaReturnDepths.pop();
+          this.block = nextBlock;
+        } else {
+          const value: number = this.expression(step);
+          if (value >= 0 && this.result.typeDefinitions[this.valueType(value)].resource && ![NodeKind.AssignmentExpression,NodeKind.CompoundAssignmentExpression].includes(this.kindOf(step))) {
+            this.emit("dropValue",-1,[value],-1,-1,"",step);
+          }
+        }
+      }
+      return -1;
+    }
+    this.fail(id,"Intrínseco estatic:meta desconocido: " + meta.kind);
+    return -1;
   }
   materializeConstant(evaluator: constRef<NativeComptime>, value: number, id: number): number {
     const item = evaluator.values[value]; const typeId: number = this.typeId(item.typeName,id);
@@ -1756,7 +1898,7 @@ export class IrLowering {
     this.block = join; if (p < 0) return -1;
     this.track(p); return this.emit(this.result.typeDefinitions[typeId].resource ? "move" : "load",typeId,[],p,-1,"",id);
   }
-  ensureFunction(owner: number, id: number, wanted: string, receiver: string = "", constReceiver: boolean = true): number {
+  ensureFunction(owner: number, id: number, wanted: string, receiver: string = "", constReceiver: boolean = true, explicitArgs: string[] = []): number {
     const previousModule: number = this.module; const previousFunction: number = this.currentFunction;
     let signature: string = this.resolved(wanted); this.module = owner; if (receiver != "") receiver = this.tree.owner(receiver,owner,id);
     const n = this.node(id); const pattern: string = this.checked.files[owner].types[id];
@@ -1782,8 +1924,11 @@ export class IrLowering {
         }
       }
     }
+    let tpIdx: number = 0;
     for (const e of n.edges) if (e.role == EdgeRole.TypeParameters) {
-      const token: string = "@"+numberToString(this.binding.files[owner].declarations[e.node]); const inferred: string = resourceSubstitution(pattern,signature,token);
+      const token: string = "@"+numberToString(this.binding.files[owner].declarations[e.node]); let inferred: string = resourceSubstitution(pattern,signature,token);
+      if ((inferred == "" || inferred == "!conflicting-inference") && tpIdx < explicitArgs.length && explicitArgs[tpIdx] != "") inferred = explicitArgs[tpIdx];
+      tpIdx = tpIdx + 1;
       if (inferred == "" || inferred == "!conflicting-inference") { this.fail(id,"Instancia genérica sin sustitución concreta: "+token); }
       else { let at: number = -1; for (let p: number = 0; p < from.length; p = p+1) if (from[p] == token) at = p; if (at < 0) { from.push(token); to.push(inferred); } else to[at] = inferred; }
     }
@@ -1862,7 +2007,14 @@ export class IrLowering {
     let escape: boolean = false;
     if (selected >= 0) for (const e of this.graph.modules[owner].cached.result.ast.nodes[selected].edges) if (e.role == EdgeRole.Decorators && this.graph.modules[owner].cached.result.ast.nodes[e.node].get(AttributeKind.Name) == "cppgen") escape = true;
     if (indirect >= 0) callable = indirect;
-    else if (selected >= 0) callee = this.ensureFunction(owner,selected,escape ? "("+functionParams(signature).join(",")+")=>string" : signature,receiver >= 0 ? this.result.types[this.result.functions[this.currentFunction].places[receiver].typeId] : "");
+    else if (selected >= 0) {
+      let explicitArgs: string[] = [];
+      if (this.checked.files[callingModule].typeArgs.size > 0) {
+        const found: Optional<string[]> = this.checked.files[callingModule].typeArgs.get(id);
+        if (found.isPresent()) for (const item of found.value()) explicitArgs.push(this.resolved(item));
+      }
+      callee = this.ensureFunction(owner,selected,escape ? "("+functionParams(signature).join(",")+")=>string" : signature,receiver >= 0 ? this.result.types[this.result.functions[this.currentFunction].places[receiver].typeId] : "",true,explicitArgs);
+    }
     else if (symbol >= 0 && this.binding.symbols[symbol].module >= 0) {
       const wanted: number = this.typeId(signature,id); let p: number = this.place(symbol,id); const stored: number = this.result.functions[this.currentFunction].places[p].typeId;
       if (["ref","constRef"].includes(this.result.typeDefinitions[stored].kind) && this.result.typeDefinitions[this.result.typeDefinitions[stored].arguments[0]].kind == "Optional") p = this.projection(p,"deref",this.result.typeDefinitions[stored].arguments[0],-1,-1,id);
@@ -1919,7 +2071,10 @@ export class IrLowering {
             for (let at: number = 0; at < this.result.functions[callee].substitutionFrom.length; at = at+1) { this.contextFrom.push(this.result.functions[callee].substitutionFrom[at]); this.contextTo.push(this.result.functions[callee].substitutionTo[at]); }
             // Un constRef<T> con valor por defecto presta un temporal, como un argumento (estatic_ts#503).
             const outerReceiver: number = this.receiverOverride; if (receiver >= 0) this.receiverOverride = receiver; // (n = this.x): el objeto del método
-            value = this.argumentValue(this.childOf(nodes[p],EdgeRole.DefaultValue),formal); this.receiverOverride = outerReceiver;
+            this.metaCallModules.push(callingModule); this.metaCallNodes.push(id);
+            value = this.argumentValue(this.childOf(nodes[p],EdgeRole.DefaultValue),formal);
+            this.metaCallModules.pop(); this.metaCallNodes.pop();
+            this.receiverOverride = outerReceiver;
             while (this.contextFrom.length > context) { this.contextFrom.pop(); this.contextTo.pop(); }
             this.module = previousModule; value = this.convert(value,expected,id);
             if (slot >= 0) { this.emit("store",-1,[value],slot,-1,"",id); this.terminate("jump",-1,[join],id); this.block = join; value = this.emit(this.result.typeDefinitions[expected].resource ? "move" : "load",expected,[],slot,-1,"",id); }
@@ -2690,6 +2845,11 @@ export class IrLowering {
     if (kind == NodeKind.ExpressionStatement && this.chainCall(bindingChild(n,EdgeRole.Expression))) { this.chainedPlace(bindingChild(n,EdgeRole.Expression)); return; }
     if (kind == NodeKind.ExpressionStatement) { const value: number = this.expression(bindingChild(n,EdgeRole.Expression)); if (value >= 0 && this.result.typeDefinitions[this.valueType(value)].resource && ![NodeKind.AssignmentExpression,NodeKind.CompoundAssignmentExpression].includes(this.kindOf(bindingChild(n,EdgeRole.Expression)))) this.emit("dropValue",-1,[value],-1,-1,"",id); return; }
     if (kind == NodeKind.ReturnStatement) {
+      if (this.metaReturnTargets.length > 0) {
+        this.cleanup(this.metaReturnDepths[this.metaReturnDepths.length - 1],id);
+        this.terminate("jump",-1,[this.metaReturnTargets[this.metaReturnTargets.length - 1]],id);
+        return;
+      }
       // #236: return f() con f de tipo never: la llamada no vuelve, así que no hay valor que devolver.
       if (bindingChild(n,EdgeRole.Value) >= 0 && this.checked.files[this.module].types[bindingChild(n,EdgeRole.Value)] == "never") { this.expression(bindingChild(n,EdgeRole.Value)); this.terminate("unreachable",-1,[],id); return; }
       // return; en una función que devuelve T | undefined, y return undefined; en una que devuelve void.
