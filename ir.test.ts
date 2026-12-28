@@ -114,7 +114,7 @@ function execute(ir:any) {
     const access=(i:number):{read:()=>any,write:(v:any)=>void}=>{
       const place=f.places[i];
       if(place.global>=0)return{read:()=>globals[place.global],write:v=>{globals[place.global]=v;}};
-      if(place.kind==="capture") return f.captureModes[place.field]==="reference" ? environment[place.field] : {read:()=>environment[place.field],write:v=>{environment[place.field]=v;}};
+      if(place.kind==="capture") return f.captureModes[place.field]==="self" ? {read:()=>({closure:index,environment}),write:()=>{}} : f.captureModes[place.field]==="reference" ? environment[place.field] : {read:()=>environment[place.field],write:v=>{environment[place.field]=v;}};
       if(place.kind==="field"||place.kind==="index") { const parent=access(place.base);const key=place.kind==="field"?ir.typeDefinitions[f.places[place.base].typeId].names[place.field]:values[place.index];return{read:()=>parent.read()[key],write:v=>{parent.read()[key]=v;}}; }
       if(place.kind==="checkedView") return access(place.base);
       if(place.kind==="deref") { const parent=access(place.base).read();return parent.irref?parent:{read:()=>parent.data,write:v=>{parent.data=v;}}; }
@@ -141,7 +141,7 @@ function execute(ir:any) {
         else if(i.op === "dropRemaining") access(i.place).write(undefined);
         else if(i.op === "dropValue" || i.op === "endBorrow") result=undefined;
         else if(i.op === "address") result={irref:true,...access(i.place)};
-        else if(i.op === "closure") {const modes=ir.functions[i.callee].captureModes;const env:any[]=[];let at=0;result={closure:i.callee,environment:env};for(const mode of modes)env.push(mode==="self"?result:a[at++]);}
+        else if(i.op === "closure") {const env:any[]=[];let at=0;for(const mode of ir.functions[i.callee].captureModes)env.push(mode==="self"?undefined:a[at++]);result={closure:i.callee,environment:env};}
         else if(i.op === "callIndirect") result=call(a[0].closure,a.slice(1),a[0].environment);
         else if(i.op === "none") result={some:false};
         else if(i.op === "some") result={some:true,value:a[0]};
