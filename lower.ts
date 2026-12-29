@@ -41,7 +41,15 @@ function userIrMessage(message: string): string {
 }
 
 // Símbolos que son un sitio en memoria (no funciones, clases ni módulos).
-function localValue(kind: string): boolean { return ["VariableDeclaration","UsingDeclaration","ArrayBinding","ObjectBinding","Parameter","ClassField","InterfaceField","receiver"].includes(kind); }
+function localValue(kind: string): boolean {
+  return kind == "VariableDeclaration" || kind == "UsingDeclaration" || kind == "ArrayBinding" || kind == "ObjectBinding" || kind == "Parameter" || kind == "ClassField" || kind == "InterfaceField" || kind == "receiver";
+}
+function isDerefKind(kind: string): boolean {
+  return kind == "ref" || kind == "constRef" || kind == "ptr" || kind == "constPtr" || kind == "readonly" || kind == "rc" || kind == "constRc";
+}
+function isBorrowKind(kind: string): boolean {
+  return kind == "ref" || kind == "constRef" || kind == "readonly";
+}
 // Lo que puede lanzar una excepción (o llamar a quien la lanza).
 const throwingOps: string[] = ["call","callIndirect","interfaceCall","runtimeCall","intrinsic","backendEscape","resume","iterator","iterHasNext","iterNext"];
 // Un programa con null escrito, o con el RegExp global (cuyos métodos devuelven null), distingue null de undefined.
@@ -283,7 +291,7 @@ export class IrLowering {
   unwrappedPlace(id: number, expected: number): number {
     let place: number = this.materialize(id); let count: number = 0;
     while (place >= 0 && this.result.functions[this.currentFunction].places[place].typeId != expected && count < 8) {
-      const shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId]; if (!["ref","constRef","ptr","constPtr","readonly","rc","constRc"].includes(shape.kind)) break;
+      const shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId]; if (!isDerefKind(shape.kind)) break;
       place = this.projection(place,"deref",shape.arguments[0],-1,-1,id); count = count+1;
     }
     return place;
@@ -293,7 +301,8 @@ export class IrLowering {
     if (this.isUndefined(id) && genericBase(formal) == "Optional") return this.emit("none",this.typeId(formal,id),[],-1,-1,this.emptyKind(id),id);
     if (this.dynamics && this.isUndefined(id) && dynamicType(formal)) return this.anyValue(id);
     const expected: number = this.typeId(formal,id); const actual: number = this.typeId(this.checked.files[this.module].types[id],id);
-    if (["ref","constRef"].includes(this.result.typeDefinitions[expected].kind) && actual != expected) {
+    const expectedKind: string = this.result.typeDefinitions[expected].kind;
+    if ((expectedKind == "ref" || expectedKind == "constRef") && actual != expected) {
       const n = this.node(id); const value: number = n.kind == NodeKind.NamedArgumentExpression ? bindingChild(n,EdgeRole.Value) : id;
       const inner: number = this.result.typeDefinitions[expected].arguments[0];
       let p: number = this.exactView(this.unwrappedPlace(value,inner),inner,id);
@@ -328,7 +337,7 @@ export class IrLowering {
       if (base >= 0) { const actual: number = this.result.functions[this.currentFunction].places[base].typeId; const expected: number = this.overrideNodes.includes(object) ? actual : this.typeId(this.checked.files[this.module].types[object],object); if (actual != expected && this.result.typeDefinitions[actual].kind == "union") base = this.projection(base,"checkedView",expected,-1,-1,id); else if (actual != expected) base = this.optionalUnionView(base,expected,id); }
       const baseType: number = this.result.functions[this.currentFunction].places[base].typeId;
       const mode: string = this.result.typeDefinitions[baseType].kind;
-      if (["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(mode)) base = this.projection(base,"deref",this.result.typeDefinitions[baseType].arguments[0],-1,-1,id);
+      if (isDerefKind(mode)) base = this.projection(base,"deref",this.result.typeDefinitions[baseType].arguments[0],-1,-1,id);
       if (!this.overrideNodes.includes(object)) base = this.sumView(base,this.typeId(memoryValue(this.resolved(this.checked.files[this.module].types[object])),object),id);
       const rawType: string = this.resolved(this.checked.files[this.module].types[id]);
       const typeId: number = this.typeId(this.optionalActive.includes(id) ? this.accessedType(id) : rawType,id);
@@ -390,20 +399,21 @@ export class IrLowering {
     return choices.length == 0 ? all : choices;
   }
   // El objeto de una alternativa: ella misma o lo que hay detrás de su rc, ref…
-  sumObject(choice: number): number { const shape = this.result.typeDefinitions[choice]; return ["ref","constRef","ptr","constPtr","readonly","rc","constRc"].includes(shape.kind) ? shape.arguments[0] : choice; }
+  sumObject(choice: number): number { const shape = this.result.typeDefinitions[choice]; return isDerefKind(shape.kind) ? shape.arguments[0] : choice; }
   fieldIndex(typeId: number, name: string): number { const names: string[] = this.result.typeDefinitions[typeId].names; for (let at: number = 0; at < names.length; at = at+1) if (names[at] == name) return at; return -1; }
   // Campo con el mismo tipo en todas las alternativas: pasa a ser un campo de la suma.
   sumField(typeId: number, name: string): number {
     let fieldType: number = -1; const choices: number[] = this.result.typeDefinitions[typeId].arguments;
     for (const choice of choices) {
-      const at: number = this.fieldIndex(choice,name); if (at < 0 || at >= this.result.typeDefinitions[choice].fields.length || ["Optional","Result","union","sum"].includes(this.result.typeDefinitions[choice].kind)) return -1;
+      const ck: string = this.result.typeDefinitions[choice].kind;
+      const at: number = this.fieldIndex(choice,name); if (at < 0 || at >= this.result.typeDefinitions[choice].fields.length || ck == "Optional" || ck == "Result" || ck == "union" || ck == "sum") return -1;
       const own: number = this.result.typeDefinitions[choice].fields[at]; if (fieldType >= 0 && own != fieldType) return -1; fieldType = own;
     }
     this.result.typeDefinitions[typeId].names.push(name); this.result.typeDefinitions[typeId].fields.push(fieldType); return this.result.typeDefinitions[typeId].names.length - 1;
   }
   // En un rc<A> | rc<B>, instanceof A mira la alternativa rc<A>.
   testedChoice(input: number, target: number): number {
-    let shape = this.result.typeDefinitions[input]; while (["ref","constRef","readonly"].includes(shape.kind)) shape = this.result.typeDefinitions[shape.arguments[0]];
+    let shape = this.result.typeDefinitions[input]; while (isBorrowKind(shape.kind)) shape = this.result.typeDefinitions[shape.arguments[0]];
     if (shape.kind == "sum" && !shape.arguments.includes(target)) for (const choice of shape.arguments) if (this.sumObject(choice) == target) return choice;
     return target;
   }
@@ -444,7 +454,7 @@ export class IrLowering {
     const declared: string = memoryValue(this.resolved(this.checked.files[this.module].types[object])); if (splitTypes(declared,"|").length < 2 || this.result.typeDefinitions[this.typeId(declared,object)].kind != "sum") return found;
     let place: number = this.materialize(object); if (place < 0) return found;
     let shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId];
-    if (["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(shape.kind)) { place = this.projection(place,"deref",shape.arguments[0],-1,-1,id); shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId]; }
+    if (isDerefKind(shape.kind)) { place = this.projection(place,"deref",shape.arguments[0],-1,-1,id); shape = this.result.typeDefinitions[this.result.functions[this.currentFunction].places[place].typeId]; }
     if (shape.kind != "sum") return found;
     found.place = place; found.choices = this.sumChoices(object,this.result.functions[this.currentFunction].places[place].typeId); found.name = this.attributeOf(id,AttributeKind.Member); return found;
   }
@@ -1253,6 +1263,20 @@ export class IrLowering {
     const wantedType: number = this.typeId(this.checked.files[this.module].types[id],id);
     return this.refs && wantedType != plainArrType ? this.convert(built,wantedType,id) : built;
   }
+  lowerMetaByteArray(bytes: number[], id: number): number {
+    const numType: number = this.typeId("number",id);
+    const plainArrType: number = this.typeId("number[]",id);
+    let values: number[] = [];
+    let names: string[] = [];
+    for (const b of bytes) {
+      values.push(this.emit("constant",numType,[],-1,-1,numberToString(b),id));
+      names.push("value");
+    }
+    const built: number = this.emit("aggregate",plainArrType,values,-1,-1,"",id);
+    this.setNames(names);
+    const wantedType: number = this.typeId(this.checked.files[this.module].types[id],id);
+    return this.refs && wantedType != plainArrType ? this.convert(built,wantedType,id) : built;
+  }
   lowerMeta(id: number, metaIdx: number): number {
     const meta = this.checked.files[this.module].metaNodes[metaIdx];
     const strType: number = this.typeId("string",id);
@@ -1263,6 +1287,7 @@ export class IrLowering {
       return this.emit("constant",strType,[],-1,-1,shown,id);
     }
     if (meta.kind == "stringArray") return this.lowerMetaStringArray(meta.items,id);
+    if (meta.kind == "byteArray") return this.lowerMetaByteArray(meta.byteValues,id);
     if (meta.kind == "fieldNames") {
       const resolvedExpr: string = this.resolved(meta.typeExpr);
       const fields = collectVisibleFields(this.graph,this.binding,this.checked,meta.targetModule,meta.targetNode,resolvedExpr);
