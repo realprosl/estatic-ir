@@ -1938,6 +1938,13 @@ export class IrLowering {
   // La otra rama no se baja: allí la variable no tiene tipo.
   settled(id: number): number {
     if (id < 0) return 0; const n = this.node(id); const op: string = n.get(AttributeKind.Operator);
+    if (n.kind == NodeKind.LiteralExpression && n.get(AttributeKind.LiteralType) == "boolean") return n.get(AttributeKind.Value) == "true" ? 1 : -1;
+    const mIdx: number = getMetaNodeIndex(this.checked.files[this.module],id);
+    if (mIdx >= 0) {
+      const meta = this.checked.files[this.module].metaNodes[mIdx];
+      if (meta.kind == "bool") return meta.boolValue ? 1 : -1;
+      if (meta.kind == "isSameType") return memoryValue(this.resolved(meta.typeExpr)) == memoryValue(this.resolved(meta.typeExprB)) ? 1 : -1;
+    }
     if (n.kind == NodeKind.UnaryExpression && op == "!") return -this.settled(bindingChild(n,EdgeRole.Operand));
     if (n.kind != NodeKind.BinaryExpression) return 0; const right: number = bindingChild(n,EdgeRole.Right); const left: number = bindingChild(n,EdgeRole.Left);
     if (op == "&&" || op == "||") { const first: number = this.settled(left); return first == (op == "&&" ? -1 : 1) ? first : first == 0 ? 0 : this.settled(right); }
@@ -2923,6 +2930,11 @@ export class IrLowering {
       if (this.isUndefined(bindingChild(n,EdgeRole.Value)) && this.result.types[kept] == "void") { this.leaveReturn(-1,id); return; }
       const value: number = this.expression(bindingChild(n,EdgeRole.Value));
       const converted: number = this.convert(value,this.result.functions[this.currentFunction].bodyReturns,id); this.leaveReturn(converted,id); return;
+    }
+    if (kind == NodeKind.IfStatement) {
+      const ct: string = this.checked.files[this.module].types[id];
+      if (ct == "!comptime-then") { const b: number = bindingChild(n,EdgeRole.ThenBranch); if (b >= 0) this.statement(b); return; }
+      if (ct == "!comptime-else") { const b: number = bindingChild(n,EdgeRole.ElseBranch); if (b >= 0) this.statement(b); return; }
     }
     if (kind == NodeKind.IfStatement && this.settled(bindingChild(n,EdgeRole.Condition)) != 0) { this.statement(bindingChild(n,this.settled(bindingChild(n,EdgeRole.Condition)) > 0 ? EdgeRole.ThenBranch : EdgeRole.ElseBranch)); return; }
     if (kind == NodeKind.IfStatement) {
