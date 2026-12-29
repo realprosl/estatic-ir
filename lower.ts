@@ -1368,6 +1368,70 @@ export class IrLowering {
       }
       return -1;
     }
+    if (meta.kind == "bool") {
+      return this.emit("constant",this.typeId("boolean",id),[],-1,-1,meta.boolValue ? "true" : "false",id);
+    }
+    if (meta.kind == "isSameType") {
+      const a: string = memoryValue(this.resolved(meta.typeExpr));
+      const b: string = memoryValue(this.resolved(meta.typeExprB));
+      return this.emit("constant",this.typeId("boolean",id),[],-1,-1,a == b ? "true" : "false",id);
+    }
+    if (meta.kind == "noop") return -1;
+    if (meta.kind == "fieldsOf") {
+      const fiSid: number = metaClassSymbol(this.graph,this.binding,"FieldInfo");
+      const fiPlain: string = "#" + numberToString(fiSid);
+      const fiPlainType: number = this.typeId(fiPlain,id);
+      const wantedArrType: number = this.typeId(this.checked.files[this.module].types[id],id);
+      const arrPlainType: number = this.sharedKind(wantedArrType) ? this.result.typeDefinitions[wantedArrType].arguments[0] : wantedArrType;
+      const elemType: number = this.result.typeDefinitions[arrPlainType].arguments[0];
+      const boolType: number = this.typeId("boolean",id);
+      let vals: number[] = [];
+      let slotNames: string[] = [];
+      for (const f of meta.fieldInfos) {
+        const rec: number = this.emit("record",fiPlainType,[
+          this.emit("constant",strType,[],-1,-1,f.name,id),
+          this.emit("constant",strType,[],-1,-1,f.typeName,id),
+          this.emit("constant",boolType,[],-1,-1,f.optional ? "true" : "false",id),
+          this.emit("constant",boolType,[],-1,-1,f.isReadonly ? "true" : "false",id),
+          this.emit("constant",strType,[],-1,-1,f.visibility,id),
+          this.emit("constant",boolType,[],-1,-1,f.hasDefault ? "true" : "false",id)
+        ],-1,-1,"",id);
+        this.setNames(["name","type","optional","isReadonly","visibility","hasDefault"]);
+        vals.push(elemType != fiPlainType ? this.convert(rec,elemType,id) : rec);
+        slotNames.push("value");
+      }
+      const arrRaw: number = this.emit("aggregate",arrPlainType,vals,-1,-1,"",id);
+      this.setNames(slotNames);
+      return wantedArrType != arrPlainType ? this.convert(arrRaw,wantedArrType,id) : arrRaw;
+    }
+    if (meta.kind == "methodsOf") {
+      const miSid: number = metaClassSymbol(this.graph,this.binding,"MethodInfo");
+      const miPlain: string = "#" + numberToString(miSid);
+      const miPlainType: number = this.typeId(miPlain,id);
+      const wantedArrType: number = this.typeId(this.checked.files[this.module].types[id],id);
+      const arrPlainType: number = this.sharedKind(wantedArrType) ? this.result.typeDefinitions[wantedArrType].arguments[0] : wantedArrType;
+      const elemType: number = this.result.typeDefinitions[arrPlainType].arguments[0];
+      const numType: number = this.typeId("number",id);
+      const boolType: number = this.typeId("boolean",id);
+      let vals: number[] = [];
+      let slotNames: string[] = [];
+      for (const m of meta.methodInfos) {
+        const rec: number = this.emit("record",miPlainType,[
+          this.emit("constant",strType,[],-1,-1,m.name,id),
+          this.emit("constant",strType,[],-1,-1,m.returnType,id),
+          this.emit("constant",numType,[],-1,-1,numberToString(m.paramCount),id),
+          this.emit("constant",boolType,[],-1,-1,m.isAsync ? "true" : "false",id),
+          this.emit("constant",boolType,[],-1,-1,m.isStatic ? "true" : "false",id),
+          this.emit("constant",strType,[],-1,-1,m.visibility,id)
+        ],-1,-1,"",id);
+        this.setNames(["name","returnType","paramCount","isAsync","isStatic","visibility"]);
+        vals.push(elemType != miPlainType ? this.convert(rec,elemType,id) : rec);
+        slotNames.push("value");
+      }
+      const arrRaw: number = this.emit("aggregate",arrPlainType,vals,-1,-1,"",id);
+      this.setNames(slotNames);
+      return wantedArrType != arrPlainType ? this.convert(arrRaw,wantedArrType,id) : arrRaw;
+    }
     this.fail(id,"Intrínseco estatic:meta desconocido: " + meta.kind);
     return -1;
   }
