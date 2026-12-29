@@ -15,12 +15,13 @@ import { irAssignable, irClassOf } from "./verify-shapes";
 import { inferIntegers } from "./integers";
 import { directCalls } from "./direct-calls";
 import { moveLastUses } from "./last-use";
+import { foldConstants } from "./const-fold";
 import { progressDetail, readText } from "../platform/index";
 import { decodeEscapes } from "../lexer/index";
 
 function irIndex(values: number[], value: number): number { for (let i: number = 0; i < values.length; i = i+1) if (values[i] == value) return i; return -1; }
 
-function memoryMode(text: string): string { const base: string = genericBase(text); return ["ptr","constPtr","ref","constRef","readonly","rc","constRc"].includes(base) ? base : ""; }
+function memoryMode(text: string): string { const base: string = genericBase(text); return base == "ptr" || base == "constPtr" || base == "ref" || base == "constRef" || base == "readonly" || base == "rc" || base == "constRc" ? base : ""; }
 function memoryInner(text: string): string { return memoryMode(text) == "" ? text : genericArguments(text)[0]; }
 function borrowedType(text: string): boolean { return memoryMode(text) == "ref" || memoryMode(text) == "constRef"; }
 function memoryValue(text: string): string { let value: string = text; while (memoryMode(value) != "") value = memoryInner(value); return value; }
@@ -3256,6 +3257,7 @@ export class IrLowering {
     if (this.result.diagnostics.length == 0) this.result = inferIntegers(this.result);
     if (this.result.diagnostics.length == 0) this.result = finishBorrows(this.result);
     if (this.result.diagnostics.length == 0) moveLastUses(this.result);
+    if (this.result.diagnostics.length == 0) foldConstants(this.result);
     profileEnd("ir-borrows",borrowsProfile);
     const verifyProfile=profileBegin();
     if (trace) progressDetail("frontend: IR: verificando IR ("+(Date.now()-started)+" ms)");
