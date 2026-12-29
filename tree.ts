@@ -75,12 +75,17 @@ class TreeShaker {
     for (const d of this.project.dispatches) if (d.name == name && d.signature == signature) this.reach(d.callee);
   }
   targets(annotation: constRef<IrAnnotation>, f: rc<IrFunction>): boolean { return f.source.file == annotation.target.file && f.source.moduleId == annotation.target.moduleId && f.source.node == annotation.target.node && f.source.start == annotation.target.start; }
-  run(shared: boolean): TreeReport {
+  run(shared: boolean, runtimeOnly: string = ""): TreeReport {
     let report: TreeReport = new TreeReport(this.project.functions.length,this.project.globals.length);
     this.reach(this.project.entry); for (const id of this.project.initializationOrder) this.reach(id); for (const id of this.project.finalizationOrder) this.reach(id);
+    for (const w of this.project.workers) { for (const id of w.initializationOrder) this.reach(id); for (const id of w.finalizationOrder) this.reach(id); }
     for (const module of this.project.modules) { this.reach(module.initializer); this.reach(module.finalizer); }
     for (const d of this.project.dispatches) if (this.project.typeDefinitions[d.interfaceType].kind == "any") this.method(d.name,d.signature);
     if (shared) for (const a of this.project.annotations) if (a.name == "dlexport") for (let k: number = 0; k < this.project.functions.length; k = k+1) if (this.targets(a,this.project.functions[k])) this.reach(k);
+    if (runtimeOnly != "") {
+      for (let k: number = 0; k < this.project.functions.length; k = k+1) if (!this.project.functions[k].source.file.startsWith(runtimeOnly)) this.reach(k);
+      for (let g: number = 0; g < this.project.globals.length; g = g+1) this.use(g);
+    }
     for (let at: number = 0; at < this.queue.length; at = at+1) this.visit(this.queue[at]);
     this.prune(report); return report;
   }
@@ -134,6 +139,6 @@ class TreeShaker {
     }
   }
 }
-export function shakeIr(project: ref<IrProject>, shared: boolean): TreeReport {
-  let shaker: TreeShaker = new TreeShaker(project); const report: TreeReport = shaker.run(shared); project = shaker.project; return report;
+export function shakeIr(project: ref<IrProject>, shared: boolean, runtimeOnly: string = ""): TreeReport {
+  let shaker: TreeShaker = new TreeShaker(project); const report: TreeReport = shaker.run(shared, runtimeOnly); project = shaker.project; return report;
 }
