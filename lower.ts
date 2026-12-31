@@ -3075,7 +3075,7 @@ export class IrLowering {
   // Si el programa imprime algún objeto, el nombre de cada clase y los campos opcionales de cada interfaz.
   inspected(): void {
     let shows: boolean = false; for (const module of this.graph.modules) for (const name of ["util","assert","events"]) if (this.graph.library != "" && module.file == this.graph.library+"/node/"+name+".ts") shows = true;
-    for (const contract of this.result.runtimeContracts) if (contract.name.startsWith("Console.") || contract.name.startsWith("builtin.print")) for (const parameter of contract.parameters) if (this.reachesObject(parameter,[])) shows = true;
+    for (const contract of this.result.runtimeContracts) if (contract.name.startsWith("Console.") || contract.name.startsWith("builtin.print") || contract.name.startsWith("!Object.")) for (const parameter of contract.parameters) if (this.reachesObject(parameter,[])) shows = true;
     for (const f of this.result.functions) if (!shows) for (const block of f.blocks) for (const i of block.instructions) if (i.op == "intrinsic" && !shows) for (const operand of i.operands) if (this.reachesObject(f.values[operand],[])) shows = true;
     if (!shows) return; let names: string[] = [];
     for (let sid: number = 0; sid < this.binding.symbols.length; sid = sid+1) {
