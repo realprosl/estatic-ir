@@ -334,7 +334,8 @@ export class IrLowering {
       const bound: number = this.checked.files[this.module].members[id];
       if (bound >= 0 && this.globalSymbols.includes(bound)) return this.refs ? this.presentView(this.place(bound,id),this.typeId(this.optionalActive.includes(id) ? this.accessedType(id) : this.checked.files[this.module].types[id],id),id) : this.place(bound,id);
       const object: number = bindingChild(n,EdgeRole.Object); let base: number = this.materialize(object);
-      if (base >= 0) { const actual: number = this.result.functions[this.currentFunction].places[base].typeId; const expected: number = this.overrideNodes.includes(object) ? actual : this.typeId(this.checked.files[this.module].types[object],object); if (actual != expected && this.result.typeDefinitions[actual].kind == "union") base = this.projection(base,"checkedView",expected,-1,-1,id); else if (actual != expected) base = this.optionalUnionView(base,expected,id); }
+      if (base < 0) return -1;
+      const actual: number = this.result.functions[this.currentFunction].places[base].typeId; const expected: number = this.overrideNodes.includes(object) ? actual : this.typeId(this.checked.files[this.module].types[object],object); if (actual != expected && this.result.typeDefinitions[actual].kind == "union") base = this.projection(base,"checkedView",expected,-1,-1,id); else if (actual != expected) base = this.optionalUnionView(base,expected,id);
       const baseType: number = this.result.functions[this.currentFunction].places[base].typeId;
       const mode: string = this.result.typeDefinitions[baseType].kind;
       if (isDerefKind(mode)) base = this.projection(base,"deref",this.result.typeDefinitions[baseType].arguments[0],-1,-1,id);
@@ -3269,7 +3270,7 @@ export class IrLowering {
     for (let f: number = 0; f < this.result.functions.length; f = f+1) if (this.result.functions[f].asynchronous) { for (let value: number = 0; value < this.result.functions[f].values.length; value = value+1) this.result.functions[f].frameValues.push(value); for (let place: number = 0; place < this.result.functions[f].places.length; place = place+1) if ((this.result.functions[f].places[place].base) < 0 && (this.result.functions[f].places[place].global) < 0) this.result.functions[f].framePlaces.push(place); }
     if (trace) progressDetail("frontend: IR: preservando contratos ("+(Date.now()-started)+" ms)");
     if (this.result.diagnostics.length == 0) this.result = preserveContracts(this.graph,this.checked,this.result);
-    this.inspected();
+    if (this.result.diagnostics.length == 0) this.inspected();
     if (this.refs) { let classes: string[] = []; for (let sid: number = 0; sid < this.binding.symbols.length; sid = sid+1) { const s = this.binding.symbols[sid]; if (s.kind == "ClassDeclaration" && s.module >= 0) { classes.push(this.checked.symbolIds[sid]); classes.push((this.graph.modules[s.module].refObjects ? "ref " : "value ")+s.name); } } const root: rc<IrSource> = new IrSource("","",this.graph.entry,-1,0,0); this.result.annotations.push(new IrAnnotation(root,root,"refObjects",classes)); }
     if (this.result.diagnostics.length == 0 && this.graph.library != "" && this.usesWorkers()) this.result = linkWorkers(this.result,workerLibrary(this.graph.library));
     let blockCount:number=0;for(const functionIr of this.result.functions)blockCount=blockCount+functionIr.blocks.length;
