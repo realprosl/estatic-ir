@@ -310,7 +310,7 @@ export class IrVerifier {
     while (changed) {
       changed = false;
       for (let b: number = 0; b < f.blocks.length; b = b+1) if (dirty[b] && this.facts[b].reachable) {
-        dirty[b] = false; let init: boolean[] = entry.slice();
+        dirty[b] = false; let init: boolean[] = entry.slice(0, entry.length);
         if (b != 0) { for (let p: number = 0; p < init.length; p = p+1) init[p] = true; for (const predecessor of predecessors[b].blocks) if (this.facts[predecessor].reachable) for (let p: number = 0; p < init.length; p = p+1) if (!this.facts[predecessor].initialized[p]) init[p] = false; }
         for (let at: number = 0; at < f.blocks[b].instructions.length; at = at+1) if (f.blocks[b].instructions[at].op == "store" || f.blocks[b].instructions[at].op == "move" || f.blocks[b].instructions[at].op == "dropRemaining") this.updateInitialization(f,f.blocks[b].instructions[at],init);
         let different: boolean = false;
@@ -319,7 +319,7 @@ export class IrVerifier {
       }
     }
     for (let b: number = 0; b < f.blocks.length; b = b+1) {
-      let initialized: boolean[] = entry.slice();
+      let initialized: boolean[] = entry.slice(0, entry.length);
       if (b != 0) { for (let p: number = 0; p < initialized.length; p = p+1) initialized[p] = true; for (const predecessor of predecessors[b].blocks) if (this.facts[predecessor].reachable) for (let p: number = 0; p < initialized.length; p = p+1) if (!this.facts[predecessor].initialized[p]) initialized[p] = false; }
       for (let at: number = 0; at < f.blocks[b].instructions.length; at = at+1) {
         this.instruction(f,f.blocks[b].instructions[at]); for (const value of f.blocks[b].instructions[at].operands) this.use(f,value,b,at,f.blocks[b].instructions[at].source);
