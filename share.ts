@@ -1,6 +1,6 @@
 import { ModuleGraph } from "../modules/index";
 import { BindingResult, bindingChild } from "../binder/index";
-import { CheckResult, bytesType, canonicalSymbol, fixedArrayElement, fixedArraySize, functionClose, functionParams, functionReturn, genericArguments, genericBase, joinTypes, literalType, primitiveType, replaceType, resourceSubstitution, semanticElement, semanticTuple, splitTypes } from "../checker/index";
+import { CheckResult, bytesType, canonicalSymbol, fixedArrayElement, fixedArraySize, functionClose, functionParams, functionReturn, genericArguments, genericBase, joinTypes, literalType, primitiveType, replaceType, replaceTypesSimultaneous, resourceSubstitution, semanticElement, semanticTuple, splitTypes } from "../checker/index";
 import { AstNode, AttributeKind, EdgeRole, NodeKind } from "../parser/index";
 
 // --ref-objects (#534). El checker trabaja con los tipos tal como se escriben; aquí, antes de
@@ -96,16 +96,16 @@ export class ObjectSharing {
   }
   // El tipo de un campo o de un método, con los argumentos de la clase de quien lo recibe.
   memberPattern(receiver: string, member: number, on: boolean): string {
-    const s = this.binding.symbols[member]; let value: string = this.view(this.symbols[member],this.on(s.module)); let body: string = receiver; while (mode(body) != "" || genericBase(body) == "Optional") body = genericArguments(body)[0];
-    const scope: number = s.scope; if (scope < 0) return value; const owner: number = this.binding.scopes[scope].node; const actuals: string[] = genericArguments(body); let at: number = 0;
-    for (const edge of this.graph.modules[s.module].cached.result.ast.nodes[owner].edges) if (edge.role == EdgeRole.TypeParameters && at < actuals.length) { value = replaceType(value,"@"+numberToString(this.binding.files[s.module].declarations[edge.node]),this.view(actuals[at],on)); at = at+1; }
-    return value;
+    const s = this.binding.symbols[member]; const value: string = this.view(this.symbols[member],this.on(s.module)); let body: string = receiver; while (mode(body) != "" || genericBase(body) == "Optional") body = genericArguments(body)[0];
+    const scope: number = s.scope; if (scope < 0) return value; const owner: number = this.binding.scopes[scope].node; const actuals: string[] = genericArguments(body); let from: string[] = []; let to: string[] = []; let at: number = 0;
+    for (const edge of this.graph.modules[s.module].cached.result.ast.nodes[owner].edges) if (edge.role == EdgeRole.TypeParameters && at < actuals.length) { from.push("@"+numberToString(this.binding.files[s.module].declarations[edge.node])); to.push(this.view(actuals[at],on)); at = at+1; }
+    return replaceTypesSimultaneous(value, from, to);
   }
   originalMember(receiver: string, member: number): string {
-    const s = this.binding.symbols[member]; let value: string = this.symbols[member]; let body: string = receiver; while (mode(body) != "" || genericBase(body) == "Optional") body = genericArguments(body)[0];
-    if (s.scope < 0) return value; const owner: number = this.binding.scopes[s.scope].node; const actuals: string[] = genericArguments(body); let at: number = 0;
-    for (const edge of this.graph.modules[s.module].cached.result.ast.nodes[owner].edges) if (edge.role == EdgeRole.TypeParameters && at < actuals.length) { value = replaceType(value,"@"+numberToString(this.binding.files[s.module].declarations[edge.node]),actuals[at]); at = at+1; }
-    return value;
+    const s = this.binding.symbols[member]; const value: string = this.symbols[member]; let body: string = receiver; while (mode(body) != "" || genericBase(body) == "Optional") body = genericArguments(body)[0];
+    if (s.scope < 0) return value; const owner: number = this.binding.scopes[s.scope].node; const actuals: string[] = genericArguments(body); let from: string[] = [];
+    for (const edge of this.graph.modules[s.module].cached.result.ast.nodes[owner].edges) if (edge.role == EdgeRole.TypeParameters) from.push("@"+numberToString(this.binding.files[s.module].declarations[edge.node]));
+    return replaceTypesSimultaneous(value, from, actuals);
   }
   run(): void {
     for (const file of this.checked.files) this.types.push(file.types); this.symbols = this.checked.symbolTypes;

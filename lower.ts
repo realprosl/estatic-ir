@@ -5,7 +5,7 @@ import { ModuleGraph, claimGraph, workerLibrary } from "../modules/index";
 import { linkWorkers } from "./workers";
 import { shareObjects, usesRefObjects } from "./share";
 import { BindingResult, bindingChild } from "../binder/index";
-import { semanticArray, literalTypeText, dynamicType, restPosition, awaitReturned, ClassTree, tupleRest, bytesType, typedArrayElement, CheckResult, MetaNode, getMetaNodeIndex, collectVisibleFields, enclosingCallableInfo, formatMetaType, metaClassSymbol, sourceSliceOf, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
+import { semanticArray, literalTypeText, dynamicType, restPosition, awaitReturned, ClassTree, tupleRest, bytesType, typedArrayElement, CheckResult, MetaNode, getMetaNodeIndex, collectVisibleFields, enclosingCallableInfo, formatMetaType, metaClassSymbol, sourceSliceOf, resourceFields, ResourceFields, readonlyMethodReceiver, functionParams, functionReturn, primitiveType, functionClose, numericType, semanticElement, semanticTuple, splitTypes, joinTypes, fixedArraySize, fixedArrayElement, canonicalSymbol, genericBase, genericArguments, replaceType, replaceTypesSimultaneous, literalType, literalKind, literalValue, nativeNumericLiteral, nativeBinaryPromotion, nativeUnaryPromotion, NativeComptime, constantIntegerText, resourceType, resourceSubstitution, rewriteOperatorCall } from "../checker/index";
 import { AstNode, NodeKind, EdgeRole, AttributeKind, nodeKindName, operatorMethodNames } from "../parser/index";
 import { irNumericWidth, irNumericKind, irNumericSigned } from "./type-traits";
 import { finishBorrows } from "./borrows";
@@ -134,7 +134,7 @@ export class IrLowering {
   fail(id: number, message: string): void { { const pendingPush = new IrIssue("IR_UNSUPPORTED",userIrMessage(message),this.source(id)); this.result.diagnostics.push(pendingPush); } }
   resolved(text: string): string {
     for (let at: number = this.contextFrom.length-1; at >= 0; at = at-1) text = replaceType(text,this.contextFrom[at],this.contextTo[at]);
-    if (this.currentFunction >= 0) for (let at: number = 0; at < this.result.functions[this.currentFunction].substitutionFrom.length; at = at+1) text = replaceType(text,this.result.functions[this.currentFunction].substitutionFrom[at],this.result.functions[this.currentFunction].substitutionTo[at]);
+    if (this.currentFunction >= 0) text = replaceTypesSimultaneous(text,this.result.functions[this.currentFunction].substitutionFrom,this.result.functions[this.currentFunction].substitutionTo);
     return this.checked.keyed ? this.settleKeys(text,0) : text;
   }
   // T[K] ($at<T,K>) y keyof T de una función o clase genérica, en esta instancia.
@@ -215,8 +215,7 @@ export class IrLowering {
         const member = this.binding.symbols[field];
         if (member.module != owner.module || (member.scope) < 0 || this.binding.scopes[member.scope].node != owner.node || !["ClassField","InterfaceField"].includes(member.kind)) continue;
         const fieldNode = this.graph.modules[member.module].cached.result.ast.nodes[member.node]; if (fieldNode.get(AttributeKind.IsStatic) == "true") continue;
-        let value: string = this.checked.symbolTypes[field];
-        for (let at: number = 0; at < tokens.length && at < arguments.length; at = at+1) value = replaceType(value,tokens[at],arguments[at]);
+        const value: string = replaceTypesSimultaneous(this.checked.symbolTypes[field], tokens, arguments);
         const fieldType: number = this.typeId(value,id); this.result.typeDefinitions[index].fields.push(fieldType); this.result.typeDefinitions[index].names.push(member.name);
       }
     } else if (["Optional","Result","Map","Set","Promise","Generator","AsyncGenerator","IteratorResult","pack","variant","iterator","weak","WeakMap","WeakSet"].includes(genericBase(text))) { kind = genericBase(text); arguments = genericArguments(text); }
@@ -258,7 +257,7 @@ export class IrLowering {
     for (let field: number = 0; field < this.binding.symbols.length; field = field+1) {
       const member = this.binding.symbols[field]; if (member.module != owner.module || (member.scope) < 0 || this.binding.scopes[member.scope].node != owner.node || member.kind != "ClassField" || (this.graph.modules[member.module].cached.result.ast.nodes[member.node].kind == NodeKind.Parameter) != properties || this.result.typeDefinitions[index].names.includes(member.name)) continue;
       if (this.graph.modules[member.module].cached.result.ast.nodes[member.node].get(AttributeKind.IsStatic) == "true") continue;
-      let value: string = this.checked.symbolTypes[field]; for (let at: number = 0; at < tokens.length && at < arguments.length; at = at+1) value = replaceType(value,tokens[at],arguments[at]);
+      const value: string = replaceTypesSimultaneous(this.checked.symbolTypes[field], tokens, arguments);
       this.result.typeDefinitions[index].names.push(member.name); { const fieldType: number = this.typeId(value,id); this.result.typeDefinitions[index].fields.push(fieldType); }
     }
   }
@@ -897,11 +896,11 @@ export class IrLowering {
     }
     let count: number = 0;
     for (const e of node.edges) if (e.role == EdgeRole.Bindings) {
-      const field: number = this.binding.files[owner.module].declarations[e.node]; let input: string = this.checked.symbolTypes[field]; for (let at: number = 0; at < from.length && at < to.length; at = at+1) input = replaceType(input,from[at],to[at]);
+      const field: number = this.binding.files[owner.module].declarations[e.node]; const input: string = replaceTypesSimultaneous(this.checked.symbolTypes[field], from, to);
       this.result.typeDefinitions[index].names.push(arena[e.node].get(AttributeKind.Name)); { const pendingPush = this.typeId(input,id); this.result.typeDefinitions[index].fields.push(pendingPush); } count = count+1;
     }
     if (count == 0 && node.get(AttributeKind.Payload) != "") {
-      let payload: string = functionParams(this.checked.symbolTypes[symbol])[0]; for (let at: number = 0; at < from.length && at < to.length; at = at+1) payload = replaceType(payload,from[at],to[at]);
+      const payload: string = replaceTypesSimultaneous(functionParams(this.checked.symbolTypes[symbol])[0], from, to);
       this.result.typeDefinitions[index].names.push("value"); { const pendingPush = this.typeId(payload,id); this.result.typeDefinitions[index].fields.push(pendingPush); }
     }
   }
@@ -1067,12 +1066,12 @@ export class IrLowering {
     return count == 1 ? fallback : -1;
   }
   memberType(text: string, member: number): string {
-    let signature: string = this.checked.symbolTypes[member]; const nominal: number = canonicalSymbol(text);
+    const signature: string = this.checked.symbolTypes[member]; const nominal: number = canonicalSymbol(text);
     if (nominal < 0) return signature;
     const owner = this.binding.symbols[nominal]; const declaration = this.graph.modules[owner.module].cached.result.ast.nodes[owner.node];
-    const actuals: string[] = genericArguments(text); let at: number = 0;
-    for (const e of declaration.edges) if (e.role == EdgeRole.TypeParameters && at < actuals.length) { signature = replaceType(signature,"@"+numberToString(this.binding.files[owner.module].declarations[e.node]),actuals[at]); at = at+1; }
-    return signature;
+    const actuals: string[] = genericArguments(text); let from: string[] = [];
+    for (const e of declaration.edges) if (e.role == EdgeRole.TypeParameters) from.push("@"+numberToString(this.binding.files[owner.module].declarations[e.node]));
+    return replaceTypesSimultaneous(signature, from, actuals);
   }
   concreteDispatch(from: number, to: number, name: string, signature: number, id: number): void {
     for (const d of this.result.dispatches) if (d.interfaceType == to && d.concreteType == from && d.name == name && d.signature == signature) return;
