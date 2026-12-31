@@ -27,7 +27,7 @@ export function verifyBorrowRoutes(project: constRef<IrProject>, f: rc<IrFunctio
   let none: number[] = []; let all: number[] = []; for (let at: number = 0; at < words; at = at+1) { none.push(0); all.push(0); }
   for (let lease: number = 0; lease < leases; lease = lease+1) leaseSet(all,lease);
   let predecessors: number[][] = []; let reachable: boolean[] = []; let dirty: boolean[] = []; let activeOut: number[][] = []; let availableOut: number[][] = [];
-  for (let b: number = 0; b < f.blocks.length; b = b+1) { predecessors.push([]); reachable.push(false); dirty.push(true); activeOut.push(none); availableOut.push(all); }
+  for (let b: number = 0; b < f.blocks.length; b = b+1) { predecessors.push([]); reachable.push(false); dirty.push(true); activeOut.push(none.slice()); availableOut.push(all.slice()); }
   for (let b: number = 0; b < f.blocks.length; b = b+1) for (const target of f.blocks[b].targets) if (target >= 0 && target < f.blocks.length && !predecessors[target].includes(b)) predecessors[target].push(b);
   let pending: number[] = [0]; reachable[0] = true;
   while (pending.length > 0) { const b: number = pending[pending.length-1]; pending.pop(); for (const target of f.blocks[b].targets) if (target >= 0 && target < f.blocks.length && !reachable[target]) { reachable[target] = true; pending.push(target); } }
@@ -45,7 +45,7 @@ export function verifyBorrowRoutes(project: constRef<IrProject>, f: rc<IrFunctio
   while (changed) {
     changed = false;
     for (let b: number = 0; b < f.blocks.length; b = b+1) if (reachable[b] && dirty[b]) {
-      dirty[b] = false; let active: number[] = none; let available: number[] = none; let first: boolean = b != 0;
+      dirty[b] = false; let active: number[] = none.slice(); let available: number[] = none.slice(); let first: boolean = b != 0;
       for (const predecessor of predecessors[b]) if (reachable[predecessor]) {
         for (let at: number = 0; at < words; at = at+1) { active[at] = active[at] | activeOut[predecessor][at]; available[at] = first ? availableOut[predecessor][at] : available[at] & availableOut[predecessor][at]; }
         first = false;
@@ -56,7 +56,7 @@ export function verifyBorrowRoutes(project: constRef<IrProject>, f: rc<IrFunctio
   }
   const paths: string[] = irPlacePaths(f);
   for (let b: number = 0; b < f.blocks.length; b = b+1) if (reachable[b]) {
-    let active: number[] = none; let available: number[] = none; let first: boolean = b != 0;
+    let active: number[] = none.slice(); let available: number[] = none.slice(); let first: boolean = b != 0;
     for (const predecessor of predecessors[b]) if (reachable[predecessor]) {
       for (let at: number = 0; at < words; at = at+1) { active[at] = active[at] | activeOut[predecessor][at]; available[at] = first ? availableOut[predecessor][at] : available[at] & availableOut[predecessor][at]; }
       first = false;

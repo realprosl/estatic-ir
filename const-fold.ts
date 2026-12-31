@@ -20,7 +20,7 @@ function formatFoldedInt(v: number): string {
   if (!(v == v)) return "";
   if (v < -9007199254740991 || v > 9007199254740991) return "";
   if (Math.floor(v) != v) return "";
-  if (v == 0) return "0";
+  if (v == 0) return (1.0 / v) < 0.0 ? "-0" : "0";
   return numberToString(v);
 }
 

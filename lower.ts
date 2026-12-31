@@ -51,7 +51,7 @@ function isBorrowKind(kind: string): boolean {
   return kind == "ref" || kind == "constRef" || kind == "readonly";
 }
 // Lo que puede lanzar una excepción (o llamar a quien la lanza).
-const throwingOps: string[] = ["call","callIndirect","interfaceCall","runtimeCall","intrinsic","backendEscape","resume","iterator","iterHasNext","iterNext"];
+const throwingOps: string[] = ["call","callIndirect","interfaceCall","runtimeCall","intrinsic","backendEscape","resume","iterator","iterHasNext","iterNext","yield","taskCreate"];
 // Un programa con null escrito, o con el RegExp global (cuyos métodos devuelven null), distingue null de undefined.
 function usesNull(graph: constRef<ModuleGraph>, binding: constRef<BindingResult>): boolean {
   for (let m: number = 0; m < graph.modules.length; m = m+1) {
