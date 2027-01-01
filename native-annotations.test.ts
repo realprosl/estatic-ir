@@ -107,7 +107,9 @@ test('librería con código nativo: sources a .a cacheado, includeDirs, linkLibr
  writeFileSync(join(project,'main.ts'),'import {cubo} from "cubo/index";\nprint(cubo(2));\n');
  writeFileSync(join(project,'estatic.config.json'),JSON.stringify({entry:'main.ts',aliases:{cubo:'lib'},dependencies:{cubo:{url:'file:///no/existe',version:'1.0.0'}},output:{cpp:'build/app.cpp',binary:'build/app'}}));
  const config=join(project,'estatic.config.json');
- let r=spawnSync(compiler,['run','--config',config],{cwd:project,encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.equal(r.status,0,r.stdout+r.stderr);assert.equal(r.stdout.trim().split('\n').pop(),'8');
+ let r=spawnSync(compiler,['run','--config',config],{cwd:project,encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.notEqual(r.status,0);assert.match(r.stdout+r.stderr,/trustedNativeDependencies/);
+ writeFileSync(config,JSON.stringify({entry:'main.ts',aliases:{cubo:'lib'},dependencies:{cubo:{url:'file:///no/existe',version:'1.0.0'}},trustedNativeDependencies:['cubo'],output:{cpp:'build/app.cpp',binary:'build/app'}}));
+ r=spawnSync(compiler,['run','--config',config],{cwd:project,encoding:'utf8',env:{...process.env,ESTC_ROOT:root}});assert.equal(r.status,0,r.stdout+r.stderr);assert.equal(r.stdout.trim().split('\n').pop(),'8');
  const archives=()=>readdirSync(join(lib,'.estatic-build'),{recursive:true}).map(String).filter(f=>f.endsWith('libcubo.a'));
  assert.equal(archives().length,1);assert(existsSync(join(lib,'libextra.a')));const before=statSync(join(lib,'.estatic-build',archives()[0])).mtimeMs;
  writeFileSync(join(project,'main.ts'),'import {cubo} from "cubo/index";\nprint(cubo(3));\n');
